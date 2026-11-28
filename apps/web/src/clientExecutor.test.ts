@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { executeClientSideCode } from './clientExecutor.js';
+import { executeClientSideCode, executeClientSideCodeAsync } from './clientExecutor.js';
 
 describe('clientExecutor (in-browser mock interpreter)', () => {
   describe('Python execution', () => {
@@ -119,7 +119,7 @@ int main() {
       expect(res.stdout).toContain('Hello from C++');
     });
 
-    it('executes basic Java program', () => {
+    it('executes basic Java program', async () => {
       const javaCode = `
 package demo;
 public class Main {
@@ -128,7 +128,7 @@ public class Main {
     }
 }
 `;
-      const res = executeClientSideCode('java', javaCode);
+      const res = await executeClientSideCodeAsync('java', javaCode);
       expect(res.stdout).toContain('Hello from Java!');
     });
 

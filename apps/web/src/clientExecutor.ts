@@ -1,4 +1,3 @@
-import { executeJavaProgram } from './javaEngine.js';
 import { compileAndRunJava } from '@ide/runner-java';
 import * as mathjs from 'mathjs';
 import moment from 'moment';
@@ -117,7 +116,11 @@ export function executeClientSideCode(
     if (language === 'python') {
       return runPython(code, suppliedInput, allFiles);
     } else if (language === 'java') {
-      return executeJavaProgram(code, typeof suppliedInput === 'string' ? suppliedInput : suppliedInput?.[0], allFiles);
+      return {
+        stdout: '',
+        stderr: 'Java execution requires async runner (@ide/runner-java).\n',
+        exitCode: 1,
+      };
     } else if (language === 'javascript') {
       return runJavaScript(code, suppliedInput, allFiles);
     } else {

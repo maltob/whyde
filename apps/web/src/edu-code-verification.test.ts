@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { parse } from 'java-parser';
 import { compileAndRunCpp } from '../../../packages/runner-cpp/src/compiler.js';
-import { executeJavaProgram } from './javaEngine.js';
+import { executeClientSideCodeAsync } from './clientExecutor.js';
 
 describe('Real .EDU Course Code In-Browser Compiler & Execution Verification', () => {
 
@@ -93,7 +93,7 @@ int doubleValue(int x) {
   // 3. Princeton University COS126 / Algorithms Java Example Code
   // Source: introcs.cs.princeton.edu (Sedgewick & Wayne)
   // --------------------------------------------------------------------------
-  it('parses and executes Princeton COS126 Java code with java-parser CST', () => {
+  it('parses and executes Princeton COS126 Java code with java-parser CST', async () => {
     const princetonCode = `package edu.princeton.cs;
 
 import java.util.Scanner;
@@ -115,7 +115,7 @@ public class Add {
     expect(cst.name).toBe('compilationUnit');
 
     // 2. Execute program
-    const result = executeJavaProgram(princetonCode);
+    const result = await executeClientSideCodeAsync('java', princetonCode);
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toContain('Princeton COS126 Addition');
     expect(result.stdout).toContain('Sum = 40');
@@ -125,7 +125,7 @@ public class Add {
   // 4. UT Austin CS312 / CS314 Java CoinFlipping / Collections Code
   // Source: cs.utexas.edu/~scottm/cs312
   // --------------------------------------------------------------------------
-  it('parses and executes UT Austin CS312 Java Collections & loop code', () => {
+  it('parses and executes UT Austin CS312 Java Collections & loop code', async () => {
     const utAustinCode = `package edu.utexas.cs;
 
 import java.util.ArrayList;
@@ -147,7 +147,7 @@ public class GradeStats {
     expect(cst).toBeDefined();
 
     // 2. Execute program
-    const result = executeJavaProgram(utAustinCode);
+    const result = await executeClientSideCodeAsync('java', utAustinCode);
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toContain('UT Austin CS312 Grade Tracker');
     expect(result.stdout).toContain('85\n90\n95\n');
@@ -156,7 +156,7 @@ public class GradeStats {
   // --------------------------------------------------------------------------
   // 5. Invalid Syntax Rejection from .EDU Course Code
   // --------------------------------------------------------------------------
-  it('properly catches and rejects malformed Java syntax from student submissions', () => {
+  it('properly catches and rejects malformed Java syntax from student submissions', async () => {
     const malformedJava = `public class StudentAssignment {
     public static void main(String[] args) {
         int missingSemicolon = 42
@@ -164,7 +164,7 @@ public class GradeStats {
     }
 }`;
 
-    const result = executeJavaProgram(malformedJava);
+    const result = await executeClientSideCodeAsync('java', malformedJava);
     expect(result.exitCode).toBe(1);
     expect(result.stderr).toContain('Java Syntax Error');
   });
