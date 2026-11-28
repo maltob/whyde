@@ -2,12 +2,12 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Project } from '@ide/project-model';
 import { IndexedDbProjectRepository } from '@ide/storage-browser';
 import { AutoSaveManager } from '@ide/storage-browser/autosave';
-import { Header } from './Header.js';
+import { Header, SavedProjectItem } from './Header.js';
 import { FileTree } from './FileTree.js';
 import { Editor } from './Editor.js';
 import { XtermTerminal } from './XtermTerminal.js';
 import { STARTER_PROJECTS, BLANK_PROJECTS } from './templates.js';
-import { executeClientSideCode } from './clientExecutor.js';
+import { executeClientSideCode, executeJavaScriptInWorker, terminateJsWorker } from './clientExecutor.js';
 import { executePythonInWorker, terminatePythonWorker, PythonWorkerRunHandle } from '@ide/runner-python';
 import { compileAndRunCppInWorker, terminateCppWorker } from '@ide/runner-cpp';
 import { compileAndRunJava } from '@ide/runner-java';
@@ -33,6 +33,10 @@ export const App: React.FC = () => {
   const [activeFilePath, setActiveFilePath] = useState<string>(() => {
     return initialHash.file || (initialHash.lang ? STARTER_PROJECTS[initialHash.lang]().entrypoint : 'src/main.py');
   });
+  const [openTabs, setOpenTabs] = useState<string[]>(() => [
+    initialHash.file || (initialHash.lang ? STARTER_PROJECTS[initialHash.lang]().entrypoint : 'src/main.py'),
+  ]);
+  const [savedProjects, setSavedProjects] = useState<SavedProjectItem[]>([]);
   const [syntaxColoring, setSyntaxColoring] = useState<boolean>(() => {
     return initialHash.highlight !== undefined ? initialHash.highlight : true;
   });
@@ -97,23 +101,36 @@ export const App: React.FC = () => {
   const [shareOptionFile, setShareOptionFile] = useState<string>('');
   const [copiedShare, setCopiedShare] = useState<boolean>(false);
 
+  const refreshSavedProjects = async () => {
+    try {
+      const list = await repo.list();
+      setSavedProjects(list);
+    } catch {}
+  };
+
   // Initialize storage repository & load last project or fallback to starter
   useEffect(() => {
     const autoSave = new AutoSaveManager(repo, {
       debounceMs: 500,
-      onStatusChange: (status: 'saved' | 'saving' | 'error') => setSaveStatus(status),
+      onStatusChange: (status: 'saved' | 'saving' | 'error') => {
+        setSaveStatus(status);
+        if (status === 'saved') refreshSavedProjects();
+      },
     });
     autoSaveRef.current = autoSave;
 
     repo.list().then(async (list) => {
+      setSavedProjects(list);
       // Check if URL has a snapshot hash (#p=v1.<payload>)
       if (typeof window !== 'undefined' && window.location.hash.includes('#p=v1.')) {
         const importRes = importProjectFromUrlHash(window.location.hash);
         if (importRes.success && importRes.project) {
           setProject(importRes.project);
           setActiveFilePath(importRes.project.entrypoint);
+          setOpenTabs([importRes.project.entrypoint]);
           const rev = await repo.save(importRes.project);
           autoSave.setInitialRevision(rev);
+          refreshSavedProjects();
           return;
         }
       }
@@ -122,10 +139,13 @@ export const App: React.FC = () => {
       if (initialHash.lang || initialHash.blank) {
         const lang = initialHash.lang || 'python';
         const hashProj = initialHash.blank ? BLANK_PROJECTS[lang]() : STARTER_PROJECTS[lang]();
+        const initialFile = initialHash.file || hashProj.entrypoint;
         setProject(hashProj);
-        setActiveFilePath(initialHash.file || hashProj.entrypoint);
+        setActiveFilePath(initialFile);
+        setOpenTabs([initialFile]);
         const rev = await repo.save(hashProj);
         autoSave.setInitialRevision(rev);
+        refreshSavedProjects();
         return;
       }
 
@@ -134,6 +154,7 @@ export const App: React.FC = () => {
         if (existing) {
           setProject(existing);
           setActiveFilePath(existing.entrypoint);
+          setOpenTabs([existing.entrypoint]);
           const rev = await repo.getRevision(existing.id);
           if (rev) autoSave.setInitialRevision(rev);
           return;
@@ -143,8 +164,10 @@ export const App: React.FC = () => {
       const initial = STARTER_PROJECTS.python();
       setProject(initial);
       setActiveFilePath(initial.entrypoint);
+      setOpenTabs([initial.entrypoint]);
       const rev = await repo.save(initial);
       autoSave.setInitialRevision(rev);
+      refreshSavedProjects();
     });
 
     return () => {
@@ -173,6 +196,7 @@ export const App: React.FC = () => {
     const updatedProj = { ...project, files: updatedFiles, updatedAt: new Date().toISOString() };
     setProject(updatedProj);
     setActiveFilePath(path);
+    setOpenTabs((prev) => (prev.includes(path) ? prev : [...prev, path]));
     autoSaveRef.current?.scheduleSave(updatedProj);
   };
 
@@ -196,6 +220,10 @@ export const App: React.FC = () => {
       updatedAt: new Date().toISOString(),
     };
     setProject(updatedProj);
+    setOpenTabs((prev) => {
+      const remaining = prev.filter((p) => updatedFiles.some((f) => f.path === p));
+      return remaining.length > 0 ? remaining : [updatedFiles[0].path];
+    });
     if (!updatedFiles.some((f) => f.path === activeFilePath)) {
       setActiveFilePath(updatedFiles[0].path);
     }
@@ -245,6 +273,13 @@ export const App: React.FC = () => {
       updatedAt: new Date().toISOString(),
     };
     setProject(updatedProj);
+    setOpenTabs((prev) =>
+      prev.map((p) => {
+        if (p === cleanOld) return cleanNew;
+        if (p.startsWith(cleanOld + '/')) return cleanNew + p.slice(cleanOld.length);
+        return p;
+      })
+    );
     if (activePathUpdated !== activeFilePath) {
       setActiveFilePath(activePathUpdated);
       syncUrlHash({ file: activePathUpdated });
@@ -351,6 +386,7 @@ export const App: React.FC = () => {
     const newProj = blank ? BLANK_PROJECTS[lang]() : STARTER_PROJECTS[lang]();
     setProject(newProj);
     setActiveFilePath(newProj.entrypoint);
+    setOpenTabs([newProj.entrypoint]);
     setLogs([]);
     setPlots([]);
     setPendingStdin(null);
@@ -560,6 +596,47 @@ export const App: React.FC = () => {
       return;
     }
 
+    if (project.language === 'javascript') {
+      executeJavaScriptInWorker(entryFile.content, undefined, project.files).then(
+        (result) => {
+          if (activeRunIdRef.current !== runId) return;
+          if (result.stderr) {
+            setLogs((prev) => [...prev, { type: 'stderr', text: result.stderr }]);
+          }
+          if (result.stdout) {
+            const fullOutput = result.stdout;
+            const newSegment = fullOutput.slice(lastOutputLengthRef.current);
+            lastOutputLengthRef.current = fullOutput.length;
+            if (newSegment) {
+              setLogs((prev) => [...prev, { type: 'stdout', text: newSegment }]);
+            }
+          }
+          if (result.requiresStdin) {
+            setPendingStdin({
+              requestId: result.requiresStdin.requestId,
+              prompt: result.requiresStdin.prompt,
+            });
+          } else {
+            setLogs((prev) => [
+              ...prev,
+              { type: 'info', text: `[Browser IDE] Program completed with exit code ${result.exitCode}.\n` },
+            ]);
+            setPendingStdin(null);
+            setExecutionPhase('idle');
+            setIsRunning(false);
+          }
+        },
+        (err) => {
+          if (activeRunIdRef.current !== runId) return;
+          setLogs((prev) => [...prev, { type: 'stderr', text: `[Browser IDE Error] ${err?.message || err}\n` }]);
+          setPendingStdin(null);
+          setExecutionPhase('idle');
+          setIsRunning(false);
+        }
+      );
+      return;
+    }
+
     setTimeout(() => {
       if (activeRunIdRef.current !== runId) return;
       const result = executeClientSideCode(
@@ -740,6 +817,38 @@ export const App: React.FC = () => {
 
     // Resume execution with the supplied inputs
     const entryFile = project.files.find((f) => f.path === project.entrypoint) || activeFile;
+    if (project.language === 'javascript') {
+      executeJavaScriptInWorker(entryFile.content, nextInputs, project.files).then((result) => {
+        if (activeRunIdRef.current !== runId) return;
+        if (result.stdout) {
+          const fullOutput = result.stdout;
+          const newSegment = fullOutput.slice(lastOutputLengthRef.current);
+          lastOutputLengthRef.current = fullOutput.length;
+          if (newSegment) {
+            setLogs((prev) => [...prev, { type: 'stdout', text: newSegment }]);
+          }
+        }
+        if (result.stderr) {
+          setLogs((prev) => [...prev, { type: 'stderr', text: result.stderr }]);
+        }
+        if (result.requiresStdin) {
+          setPendingStdin({
+            requestId: result.requiresStdin.requestId,
+            prompt: result.requiresStdin.prompt,
+          });
+        } else {
+          setLogs((prev) => [
+            ...prev,
+            { type: 'info', text: `[Browser IDE] Program completed with exit code ${result.exitCode}.\n` },
+          ]);
+          setPendingStdin(null);
+          setExecutionPhase('idle');
+          setIsRunning(false);
+        }
+      });
+      return;
+    }
+
     const result = executeClientSideCode(
       project.language,
       entryFile.content,
@@ -782,6 +891,7 @@ export const App: React.FC = () => {
     }
     terminatePythonWorker();
     terminateCppWorker();
+    terminateJsWorker();
     setIsRunning(false);
     setExecutionPhase('idle');
     setPendingStdin(null);
@@ -798,7 +908,70 @@ export const App: React.FC = () => {
 
   const handleSelectFile = (path: string) => {
     setActiveFilePath(path);
+    setOpenTabs((prev) => (prev.includes(path) ? prev : [...prev, path]));
     syncUrlHash({ file: path });
+  };
+
+  const handleCloseTab = (path: string) => {
+    setOpenTabs((prev) => {
+      if (prev.length <= 1) return prev;
+      const next = prev.filter((p) => p !== path);
+      if (activeFilePath === path && next.length > 0) {
+        const fallback = next[next.length - 1];
+        setActiveFilePath(fallback);
+        syncUrlHash({ file: fallback });
+      }
+      return next;
+    });
+  };
+
+  const handleSelectSavedProject = async (id: string) => {
+    const existing = await repo.get(id);
+    if (!existing) return;
+    handleStop();
+    setProject(existing);
+    setActiveFilePath(existing.entrypoint);
+    setOpenTabs([existing.entrypoint]);
+    setLogs([]);
+    setPlots([]);
+    const rev = await repo.getRevision(existing.id);
+    if (rev) autoSaveRef.current?.setInitialRevision(rev);
+    syncUrlHash({ lang: existing.language, file: existing.entrypoint });
+  };
+
+  const handleRenameProject = async (newName: string) => {
+    const updated = { ...project, name: newName, updatedAt: new Date().toISOString() };
+    setProject(updated);
+    const rev = await repo.save(updated);
+    autoSaveRef.current?.setInitialRevision(rev);
+    refreshSavedProjects();
+  };
+
+  const handleDeleteSavedProject = async (id: string) => {
+    await repo.delete(id);
+    refreshSavedProjects();
+  };
+
+  const triggerDownload = (filename: string, content: string, mime = 'text/plain;charset=utf-8') => {
+    const blob = new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
+  const handleDownloadActiveFile = () => {
+    const name = activeFile.path.split('/').pop() || 'file.txt';
+    triggerDownload(name, activeFile.content);
+  };
+
+  const handleExportProjectJson = () => {
+    const safeName = project.name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    triggerDownload(`${safeName || 'project'}.json`, JSON.stringify(project, null, 2), 'application/json');
   };
 
   return (
@@ -814,6 +987,7 @@ export const App: React.FC = () => {
     >
       <Header
         project={project}
+        savedProjects={savedProjects}
         saveStatus={saveStatus}
         isRunning={isRunning}
         executionPhase={executionPhase}
@@ -821,6 +995,11 @@ export const App: React.FC = () => {
         onRun={handleRun}
         onStop={handleStop}
         onNewProject={handleNewProject}
+        onSelectSavedProject={handleSelectSavedProject}
+        onRenameProject={handleRenameProject}
+        onDeleteSavedProject={handleDeleteSavedProject}
+        onDownloadActiveFile={handleDownloadActiveFile}
+        onExportProjectJson={handleExportProjectJson}
         onShare={handleShareClick}
       />
       <div style={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
@@ -851,29 +1030,63 @@ export const App: React.FC = () => {
                     backgroundColor: '#090d16',
                     borderBottom: '1px solid #1e293b',
                     paddingLeft: '6px',
+                    overflowX: 'auto',
                   }}
                 >
-                  <button
-                    onClick={() => {
-                      setActiveCenterTab('editor');
-                      setIsTerminalMaximized(false);
-                    }}
-                    style={{
-                      padding: '6px 14px',
-                      backgroundColor: !isTerminalActive ? '#1e293b' : 'transparent',
-                      color: !isTerminalActive ? '#38bdf8' : '#94a3b8',
-                      border: 'none',
-                      borderBottom: !isTerminalActive ? '2px solid #38bdf8' : '2px solid transparent',
-                      cursor: 'pointer',
-                      fontSize: '0.8rem',
-                      fontWeight: 500,
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '6px',
-                    }}
-                  >
-                    <span>{activeFile.path}</span>
-                  </button>
+                  {openTabs
+                    .filter((tabPath) => project.files.some((f) => f.path === tabPath))
+                    .map((tabPath) => {
+                      const isTabActive = !isTerminalActive && tabPath === activeFile.path;
+                      const tabName = tabPath.split('/').pop() || tabPath;
+                      return (
+                        <div
+                          key={tabPath}
+                          title={tabPath}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            backgroundColor: isTabActive ? '#1e293b' : 'transparent',
+                            borderBottom: isTabActive ? '2px solid #38bdf8' : '2px solid transparent',
+                          }}
+                        >
+                          <button
+                            onClick={() => {
+                              handleSelectFile(tabPath);
+                              setActiveCenterTab('editor');
+                              setIsTerminalMaximized(false);
+                            }}
+                            style={{
+                              padding: '6px 10px 6px 12px',
+                              backgroundColor: 'transparent',
+                              color: isTabActive ? '#38bdf8' : '#94a3b8',
+                              border: 'none',
+                              cursor: 'pointer',
+                              fontSize: '0.8rem',
+                              fontWeight: 500,
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            {tabName}
+                          </button>
+                          {openTabs.length > 1 && (
+                            <button
+                              aria-label={`Close ${tabName}`}
+                              onClick={() => handleCloseTab(tabPath)}
+                              style={{
+                                background: 'none',
+                                border: 'none',
+                                color: '#64748b',
+                                cursor: 'pointer',
+                                padding: '4px 6px 4px 2px',
+                                fontSize: '0.75rem',
+                              }}
+                            >
+                              ×
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
                   <button
                     onClick={() => {
                       setActiveCenterTab('terminal');

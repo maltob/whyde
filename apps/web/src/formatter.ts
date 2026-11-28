@@ -23,16 +23,75 @@ export function formatCode(code: string, filePath: string): string {
 }
 
 /**
+ * Counts net open bracket delta (() [] {}) on a Python line, ignoring strings and # comments.
+ */
+function countBracketDelta(line: string): number {
+  let delta = 0;
+  let quote: string | null = null;
+  let escaped = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\') {
+      escaped = true;
+      continue;
+    }
+    if (quote) {
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === '#') break;
+    if (ch === '(' || ch === '[' || ch === '{') delta++;
+    else if (ch === ')' || ch === ']' || ch === '}') delta--;
+  }
+  return delta;
+}
+
+function stripTrailingComment(line: string): string {
+  let quote: string | null = null;
+  let escaped = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\') {
+      escaped = true;
+      continue;
+    }
+    if (quote) {
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === '#') {
+      return line.slice(0, i).trimEnd();
+    }
+  }
+  return line;
+}
+
+/**
  * Structure-aware Python formatter.
- * Preserves top-level statements, function definitions, classes, and main guards,
- * standardizing tab indentation to 4 spaces without collapsing top-level statements into blocks.
+ * Preserves top-level statements, class methods, nested functions, and multi-line bracketed expressions,
+ * standardizing indentation to 4 spaces.
  */
 function formatPython(code: string): string {
   const lines = code.split('\n');
   const result: string[] = [];
 
-  // Step 1: Detect base indentation levels from existing leading whitespace
-  // Calculate the minimum nonzero indent unit (typically 2 or 4 spaces)
+  // Step 1: Detect base indentation unit (typically 2 or 4 spaces)
   let detectedUnit = 4;
   for (const line of lines) {
     const match = line.match(/^([ \t]+)/);
@@ -44,8 +103,10 @@ function formatPython(code: string): string {
     }
   }
 
-  // Step 2: Re-align indentation cleanly based on structural scope
+  // Step 2: Re-align indentation cleanly based on structural scope & bracket depth
   let activeBlockIndent = 0;
+  let bracketDepth = 0;
+  let bracketBaseIndent = 0;
 
   for (let i = 0; i < lines.length; i++) {
     const raw = lines[i];
@@ -56,49 +117,56 @@ function formatPython(code: string): string {
       continue;
     }
 
-    // Measure existing original leading indent
     const leadMatch = raw.match(/^([ \t]*)/);
     const rawIndentSpaces = leadMatch ? leadMatch[1].replace(/\t/g, '    ').length : 0;
 
-    // Top-level definition anchors (def, class, if __name__, imports, decorators)
-    // If the line had 0 leading spaces or starts with top-level construct, reset to root
-    if (
-      rawIndentSpaces === 0 ||
-      trimmed.startsWith('def ') ||
-      trimmed.startsWith('class ') ||
-      trimmed.startsWith('if __name__') ||
-      trimmed.startsWith("if '__name__'") ||
-      trimmed.startsWith('@')
-    ) {
+    // Inside a multi-line bracketed expression (e.g. list/dict/call args)
+    if (bracketDepth > 0) {
+      const startsWithClose = /^[)\]}]/.test(trimmed);
+      const level = startsWithClose ? bracketBaseIndent : bracketBaseIndent + 1;
+      result.push('    '.repeat(Math.max(0, level)) + trimmed);
+      bracketDepth = Math.max(0, bracketDepth + countBracketDelta(trimmed));
+      if (bracketDepth === 0 && stripTrailingComment(trimmed).endsWith(':')) {
+        activeBlockIndent = bracketBaseIndent + 1;
+      }
+      continue;
+    }
+
+    // Top-level definition anchors only when at column 0
+    if (rawIndentSpaces === 0) {
       activeBlockIndent = 0;
       result.push(trimmed);
-      if (trimmed.endsWith(':')) {
+      const delta = countBracketDelta(trimmed);
+      if (delta > 0) {
+        bracketBaseIndent = 0;
+        bracketDepth = delta;
+      } else if (stripTrailingComment(trimmed).endsWith(':')) {
         activeBlockIndent = 1;
       }
       continue;
     }
 
-    // If previous line increased indent
-    // Check if the current line was indented relative to previous block
     let normalizedLevel = Math.round(rawIndentSpaces / (detectedUnit || 4));
     if (normalizedLevel < 1 && activeBlockIndent > 0) {
       normalizedLevel = activeBlockIndent;
     }
 
-    // De-dent keywords (elif, else, except, finally)
+    // De-dent continuation keywords (elif, else, except, finally) when aligned at block level
     if (
-      trimmed.startsWith('elif ') ||
-      trimmed.startsWith('else:') ||
-      trimmed.startsWith('except:') ||
-      trimmed.startsWith('except ') ||
-      trimmed.startsWith('finally:')
+      /^(elif\b|else:|except\b|finally:)/.test(trimmed) &&
+      normalizedLevel > 0 &&
+      normalizedLevel === activeBlockIndent
     ) {
       normalizedLevel = Math.max(0, normalizedLevel - 1);
     }
 
     result.push('    '.repeat(normalizedLevel) + trimmed);
 
-    if (trimmed.endsWith(':')) {
+    const delta = countBracketDelta(trimmed);
+    if (delta > 0) {
+      bracketBaseIndent = normalizedLevel;
+      bracketDepth = delta;
+    } else if (stripTrailingComment(trimmed).endsWith(':')) {
       activeBlockIndent = normalizedLevel + 1;
     }
   }

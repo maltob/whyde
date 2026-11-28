@@ -1032,11 +1032,11 @@ function evalJavaExpr(
       JavaColor,
       JavaFont
     );
-  } catch {
+  } catch (err) {
     if (scope[clean] !== undefined) {
       return scope[clean];
     }
-    return clean;
+    throw err;
   }
 }
 
@@ -2113,29 +2113,59 @@ export async function compileAndRunJava(
     }
   };
 
-  // 3. Sequential execution of lines inside main method
-  const lines = mainFile.content.split('\n');
+  // 3. Extract main method body and execute statements sequentially
+  let mainBodyStr = mainFile.content;
+  const mainHeaderMatch = mainFile.content.match(/public\s+static\s+void\s+main\s*\([^)]*\)\s*(?:throws\s+[^{]+)?\{/);
+  if (mainHeaderMatch && mainHeaderMatch.index !== undefined) {
+    const startIdx = mainHeaderMatch.index + mainHeaderMatch[0].length;
+    let depth = 1;
+    let endIdx = mainFile.content.length;
+    for (let ci = startIdx; ci < mainFile.content.length; ci++) {
+      if (mainFile.content[ci] === '{') depth++;
+      else if (mainFile.content[ci] === '}') {
+        depth--;
+        if (depth === 0) {
+          endIdx = ci;
+          break;
+        }
+      }
+    }
+    mainBodyStr = mainFile.content.slice(startIdx, endIdx);
+  }
+  const lines = mainBodyStr.split('\n');
   const astRoot = parseBlocks(lines);
 
-  for (const node of astRoot) {
-    const res = await executeNode(node);
-    if (res?.requiresStdin) {
-      return {
-        stdout,
-        stderr,
-        exitCode: 0,
-        durationMs: Date.now() - startTime,
-        requiresStdin: res.requiresStdin,
-      };
+  try {
+    for (const node of astRoot) {
+      const res = await executeNode(node);
+      if (res?.requiresStdin) {
+        return {
+          stdout,
+          stderr,
+          exitCode: 0,
+          durationMs: Date.now() - startTime,
+          requiresStdin: res.requiresStdin,
+        };
+      }
+      if (res?.shouldExit) {
+        return {
+          stdout,
+          stderr,
+          exitCode: res.exitCode || 0,
+          durationMs: Date.now() - startTime,
+        };
+      }
     }
-    if (res?.shouldExit) {
-      return {
-        stdout,
-        stderr,
-        exitCode: res.exitCode || 0,
-        durationMs: Date.now() - startTime,
-      };
-    }
+  } catch (err: any) {
+    const errMsg = `Java Runtime Error: ${err?.message || err}\n`;
+    stderr += errMsg;
+    options.onStderr?.(errMsg);
+    return {
+      stdout,
+      stderr,
+      exitCode: 1,
+      durationMs: Date.now() - startTime,
+    };
   }
 
   const durationMs = Date.now() - startTime;

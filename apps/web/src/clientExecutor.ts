@@ -41,6 +41,72 @@ export async function executeClientSideCodeAsync(
   return executeClientSideCode(language, code, suppliedInput, allFiles);
 }
 
+let sharedJsWorker: Worker | null = null;
+
+export function terminateJsWorker(): void {
+  if (sharedJsWorker) {
+    try {
+      sharedJsWorker.terminate();
+    } catch {}
+    sharedJsWorker = null;
+  }
+}
+
+export function executeJavaScriptInWorker(
+  code: string,
+  suppliedInput?: string | string[],
+  allFiles: { path: string; content: string }[] = []
+): Promise<InterpretedExecutionResult> {
+  if (typeof Worker === 'undefined') {
+    return Promise.resolve(executeClientSideCode('javascript', code, suppliedInput, allFiles));
+  }
+
+  if (!sharedJsWorker) {
+    sharedJsWorker = new Worker(new URL('./jsWorker.ts', import.meta.url), {
+      type: 'module',
+    });
+  }
+
+  const worker = sharedJsWorker;
+
+  return new Promise<InterpretedExecutionResult>((resolve) => {
+    let settled = false;
+    const cleanup = () => {
+      worker.onmessage = null;
+      worker.onerror = null;
+    };
+
+    worker.onmessage = (event: MessageEvent<any>) => {
+      if (settled) return;
+      const msg = event.data;
+      if (msg?.type === 'result') {
+        settled = true;
+        cleanup();
+        resolve(msg.result as InterpretedExecutionResult);
+      }
+    };
+
+    worker.onerror = (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      terminateJsWorker();
+      resolve({
+        stdout: '',
+        stderr: `[JavaScript Worker Error] ${err?.message || 'Worker crashed'}\n`,
+        exitCode: 1,
+      });
+    };
+
+    worker.postMessage({
+      type: 'run-js',
+      code,
+      stdin: suppliedInput,
+      files: allFiles,
+    });
+  });
+}
+
 export function executeClientSideCode(
   language: 'python' | 'java' | 'cpp' | 'javascript',
   code: string,

@@ -1,9 +1,17 @@
-import React from 'react';
-import { Play, Square, Save, HardDrive, WifiOff, Loader2, Share2 } from 'lucide-react';
+import React, { useState, useRef, useEffect } from 'react';
+import { Play, Square, Save, HardDrive, Loader2, Share2, ChevronDown, Download, Edit2, Trash2 } from 'lucide-react';
 import { Project } from '@ide/project-model';
+
+export interface SavedProjectItem {
+  id: string;
+  name: string;
+  language: string;
+  updatedAt: string;
+}
 
 interface HeaderProps {
   project: Project;
+  savedProjects?: SavedProjectItem[];
   saveStatus: 'saved' | 'saving' | 'error';
   isRunning: boolean;
   executionPhase?: 'idle' | 'compiling' | 'running';
@@ -11,11 +19,17 @@ interface HeaderProps {
   onRun: () => void;
   onStop: () => void;
   onNewProject: (lang: 'python' | 'java' | 'cpp' | 'javascript', blank?: boolean) => void;
+  onSelectSavedProject?: (id: string) => void;
+  onRenameProject?: (newName: string) => void;
+  onDeleteSavedProject?: (id: string) => void;
+  onDownloadActiveFile?: () => void;
+  onExportProjectJson?: () => void;
   onShare?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
   project,
+  savedProjects = [],
   saveStatus,
   isRunning,
   executionPhase = isRunning ? 'running' : 'idle',
@@ -23,8 +37,34 @@ export const Header: React.FC<HeaderProps> = ({
   onRun,
   onStop,
   onNewProject,
+  onSelectSavedProject,
+  onRenameProject,
+  onDeleteSavedProject,
+  onDownloadActiveFile,
+  onExportProjectJson,
   onShare,
 }) => {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [isRenamingProject, setIsRenamingProject] = useState(false);
+  const [projectNameInput, setProjectNameInput] = useState(project.name);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setProjectNameInput(project.name);
+  }, [project.name]);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+        setIsRenamingProject(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, [menuOpen]);
+
   return (
     <header
       role="banner"
@@ -43,18 +83,238 @@ export const Header: React.FC<HeaderProps> = ({
         <span style={{ fontWeight: 700, fontSize: '1rem', color: '#38bdf8' }}>
           Browser IDE
         </span>
-        <span
-          style={{
-            fontSize: '0.9rem',
-            fontWeight: 500,
-            padding: '2px 8px',
-            backgroundColor: '#1e293b',
-            borderRadius: '4px',
-            border: '1px solid #334155',
-          }}
-        >
-          {project.name}
-        </span>
+        <div ref={menuRef} style={{ position: 'relative' }}>
+          <button
+            type="button"
+            aria-label="Project Menu"
+            aria-expanded={menuOpen}
+            onClick={() => setMenuOpen((prev) => !prev)}
+            style={{
+              fontSize: '0.9rem',
+              fontWeight: 500,
+              padding: '3px 8px',
+              backgroundColor: '#1e293b',
+              color: '#f8fafc',
+              borderRadius: '4px',
+              border: '1px solid #334155',
+              cursor: 'pointer',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '6px',
+            }}
+          >
+            <span>{project.name}</span>
+            <ChevronDown size={13} color="#94a3b8" />
+          </button>
+
+          {menuOpen && (
+            <div
+              role="menu"
+              style={{
+                position: 'absolute',
+                top: '100%',
+                left: 0,
+                marginTop: '6px',
+                minWidth: '250px',
+                backgroundColor: '#0f172a',
+                border: '1px solid #334155',
+                borderRadius: '6px',
+                boxShadow: '0 10px 25px -5px rgba(0,0,0,0.6)',
+                zIndex: 9999,
+                padding: '6px 0',
+                fontSize: '0.8rem',
+              }}
+            >
+              {onRenameProject && (
+                <div style={{ padding: '6px 12px', borderBottom: '1px solid #1e293b' }}>
+                  {isRenamingProject ? (
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const trimmed = projectNameInput.trim();
+                        if (trimmed) onRenameProject(trimmed);
+                        setIsRenamingProject(false);
+                      }}
+                      style={{ display: 'flex', gap: '6px' }}
+                    >
+                      <input
+                        autoFocus
+                        value={projectNameInput}
+                        onChange={(e) => setProjectNameInput(e.target.value)}
+                        style={{
+                          flex: 1,
+                          backgroundColor: '#1e293b',
+                          border: '1px solid #38bdf8',
+                          borderRadius: '4px',
+                          color: '#f8fafc',
+                          padding: '3px 6px',
+                          fontSize: '0.78rem',
+                          outline: 'none',
+                        }}
+                      />
+                      <button
+                        type="submit"
+                        style={{
+                          backgroundColor: '#0284c7',
+                          color: '#fff',
+                          border: 'none',
+                          borderRadius: '4px',
+                          padding: '3px 8px',
+                          cursor: 'pointer',
+                          fontSize: '0.75rem',
+                        }}
+                      >
+                        Save
+                      </button>
+                    </form>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setIsRenamingProject(true)}
+                      style={{
+                        width: '100%',
+                        background: 'none',
+                        border: 'none',
+                        color: '#e2e8f0',
+                        cursor: 'pointer',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '8px',
+                        padding: '4px 0',
+                        fontSize: '0.8rem',
+                      }}
+                    >
+                      <Edit2 size={13} color="#38bdf8" />
+                      <span>Rename Project</span>
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {(onDownloadActiveFile || onExportProjectJson) && (
+                <div style={{ padding: '4px 0', borderBottom: '1px solid #1e293b' }}>
+                  {onDownloadActiveFile && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onDownloadActiveFile();
+                      }}
+                      style={{
+                        width: '100%',
+                        background: 'none',
+                        border: 'none',
+                        color: '#e2e8f0',
+                        cursor: 'pointer',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '8px',
+                        padding: '6px 12px',
+                        textAlign: 'left',
+                        fontSize: '0.8rem',
+                      }}
+                    >
+                      <Download size={13} color="#4ade80" />
+                      <span>Download Active File</span>
+                    </button>
+                  )}
+                  {onExportProjectJson && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onExportProjectJson();
+                      }}
+                      style={{
+                        width: '100%',
+                        background: 'none',
+                        border: 'none',
+                        color: '#e2e8f0',
+                        cursor: 'pointer',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '8px',
+                        padding: '6px 12px',
+                        textAlign: 'left',
+                        fontSize: '0.8rem',
+                      }}
+                    >
+                      <Download size={13} color="#38bdf8" />
+                      <span>Export Project (.json)</span>
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {!hideNewProject && savedProjects.length > 0 && onSelectSavedProject && (
+                <div style={{ padding: '4px 0', maxHeight: '220px', overflowY: 'auto' }}>
+                  <div style={{ padding: '4px 12px', fontSize: '0.7rem', color: '#64748b', fontWeight: 700 }}>
+                    SAVED PROJECTS ({savedProjects.length})
+                  </div>
+                  {savedProjects.map((sp) => {
+                    const isCurrent = sp.id === project.id;
+                    return (
+                      <div
+                        key={sp.id}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          padding: '5px 12px',
+                          backgroundColor: isCurrent ? '#1e293b' : 'transparent',
+                        }}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMenuOpen(false);
+                            if (!isCurrent) onSelectSavedProject(sp.id);
+                          }}
+                          style={{
+                            flex: 1,
+                            background: 'none',
+                            border: 'none',
+                            color: isCurrent ? '#38bdf8' : '#cbd5e1',
+                            cursor: isCurrent ? 'default' : 'pointer',
+                            textAlign: 'left',
+                            fontSize: '0.78rem',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '6px',
+                            overflow: 'hidden',
+                          }}
+                        >
+                          <span style={{ textTransform: 'uppercase', fontSize: '0.65rem', color: '#94a3b8' }}>
+                            {sp.language}
+                          </span>
+                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {sp.name}
+                          </span>
+                        </button>
+                        {!isCurrent && onDeleteSavedProject && (
+                          <button
+                            type="button"
+                            aria-label={`Delete saved project ${sp.name}`}
+                            onClick={() => onDeleteSavedProject(sp.id)}
+                            style={{
+                              background: 'none',
+                              border: 'none',
+                              color: '#64748b',
+                              cursor: 'pointer',
+                              padding: '2px',
+                            }}
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
         <span
           style={{
             fontSize: '0.75rem',

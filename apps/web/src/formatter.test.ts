@@ -29,4 +29,23 @@ if __name__ == "__main__":
     expect(formatted).toContain('int main()');
     expect(formatted).toContain('    int x = 5;');
   });
+
+  it('preserves Python class methods and multi-line lists while normalizing 2-space indent to 4', () => {
+    const unformatted = `class Greeter:
+  def greet(self):
+    items = [
+      "a",
+      "b"
+    ]
+    return items`;
+
+    const formatted = formatCode(unformatted, 'app.py');
+    expect(formatted).toBe(`class Greeter:
+    def greet(self):
+        items = [
+            "a",
+            "b"
+        ]
+        return items`);
+  });
 });
