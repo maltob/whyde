@@ -265,6 +265,9 @@ export const FileTree: React.FC<FileTreeProps> = ({
   const [dragOverPath, setDragOverPath] = useState<string | null>(null);
   const [isExternalDragOver, setIsExternalDragOver] = useState(false);
 
+  // In-app delete confirmation state
+  const [pendingDeletePath, setPendingDeletePath] = useState<string | null>(null);
+
   const tree = useMemo(() => buildTree(files), [files]);
 
   // Handle external native OS file drops (drag and drop file upload)
@@ -575,9 +578,7 @@ export const FileTree: React.FC<FileTreeProps> = ({
               title="Delete"
               onClick={(e) => {
                 e.stopPropagation();
-                if (confirm(`Delete ${child.path}?`)) {
-                  onDeleteFile(child.path);
-                }
+                setPendingDeletePath(child.path);
               }}
               style={{
                 background: 'none',
@@ -889,9 +890,10 @@ export const FileTree: React.FC<FileTreeProps> = ({
           {contextMenu.path && files.length > 1 && (
             <button
               onClick={() => {
+                const targetPath = contextMenu.path;
                 setContextMenu(null);
-                if (confirm(`Delete ${contextMenu.path}?`)) {
-                  onDeleteFile(contextMenu.path);
+                if (targetPath) {
+                  setPendingDeletePath(targetPath);
                 }
               }}
               style={{ ...menuItemStyle, color: '#f87171' }}
@@ -902,6 +904,80 @@ export const FileTree: React.FC<FileTreeProps> = ({
               <span>Delete</span>
             </button>
           )}
+        </div>
+      )}
+      {pendingDeletePath && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirm Delete"
+          onClick={() => setPendingDeletePath(null)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(0, 0, 0, 0.65)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 99999,
+            padding: '16px',
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              backgroundColor: '#0f172a',
+              border: '1px solid #334155',
+              borderRadius: '8px',
+              padding: '16px 20px',
+              maxWidth: '380px',
+              width: '100%',
+              color: '#f8fafc',
+              boxShadow: '0 20px 25px -5px rgba(0, 0, 0, 0.5)',
+            }}
+          >
+            <div style={{ fontSize: '0.95rem', fontWeight: 600, marginBottom: '8px' }}>
+              Delete file?
+            </div>
+            <div style={{ fontSize: '0.825rem', color: '#94a3b8', marginBottom: '16px', wordBreak: 'break-all' }}>
+              Are you sure you want to delete <strong style={{ color: '#e2e8f0' }}>{pendingDeletePath}</strong>?
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+              <button
+                onClick={() => setPendingDeletePath(null)}
+                style={{
+                  backgroundColor: '#1e293b',
+                  color: '#cbd5e1',
+                  border: '1px solid #475569',
+                  borderRadius: '4px',
+                  padding: '5px 12px',
+                  fontSize: '0.8rem',
+                  cursor: 'pointer',
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                onClick={() => {
+                  const path = pendingDeletePath;
+                  setPendingDeletePath(null);
+                  onDeleteFile(path);
+                }}
+                style={{
+                  backgroundColor: '#dc2626',
+                  color: '#ffffff',
+                  border: 'none',
+                  borderRadius: '4px',
+                  padding: '5px 12px',
+                  fontSize: '0.8rem',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                Delete
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </nav>

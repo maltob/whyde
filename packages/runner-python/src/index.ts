@@ -37,7 +37,7 @@ export type WorkerToMainMessage =
     };
 
 export type MainToWorkerMessage =
-  | { type: 'run'; request: RunRequest }
+  | { type: 'run'; request: RunRequest; indexURL?: string }
   | { type: 'stdin-response'; requestId: string; text: string }
   | { type: 'stop' };
 
@@ -239,4 +239,147 @@ export class PythonRuntimeProvider implements RuntimeProvider {
     this.currentWorker = null;
     this.currentRunId = null;
   }
+}
+
+let sharedPythonWorker: Worker | null = null;
+
+export function terminatePythonWorker(): void {
+  if (sharedPythonWorker) {
+    try {
+      sharedPythonWorker.terminate();
+    } catch {}
+    sharedPythonWorker = null;
+  }
+}
+
+export interface PythonWorkerRunHandle {
+  supplyInput: (requestId: string, text: string) => void;
+  stop: () => void;
+  promise: Promise<{ exitCode: number; reason?: string }>;
+}
+
+export function executePythonInWorker(
+  project: import('@ide/project-model').Project,
+  options: {
+    indexURL?: string;
+    stdin?: string;
+    onStdout?: (text: string) => void;
+    onStderr?: (text: string) => void;
+    onPlot?: (dataUrl: string) => void;
+    onStdinRequest?: (requestId: string, prompt: string) => void;
+  } = {}
+): PythonWorkerRunHandle {
+  if (typeof Worker === 'undefined') {
+    let fallbackResolver: ((val: string) => void) | null = null;
+    const promise = executePythonInPyodide(project, {
+      indexURL: options.indexURL,
+      stdin: options.stdin,
+      onStdout: options.onStdout,
+      onStderr: options.onStderr,
+      onPlot: options.onPlot,
+      requestStdin: (prompt) =>
+        new Promise<string>((resolve) => {
+          const reqId = `py-stdin-${Date.now()}`;
+          fallbackResolver = resolve;
+          options.onStdinRequest?.(reqId, prompt || 'Enter input: ');
+        }),
+    }).then((res) => ({ exitCode: res.exitCode }));
+
+    return {
+      supplyInput: (_requestId: string, text: string) => {
+        if (fallbackResolver) {
+          const r = fallbackResolver;
+          fallbackResolver = null;
+          r(text);
+        }
+      },
+      stop: () => {
+        if (fallbackResolver) {
+          const r = fallbackResolver;
+          fallbackResolver = null;
+          r('');
+        }
+      },
+      promise,
+    };
+  }
+
+  if (!sharedPythonWorker) {
+    sharedPythonWorker = new Worker(new URL('./worker.js', import.meta.url), {
+      type: 'module',
+    });
+  }
+
+  const worker = sharedPythonWorker;
+  let cancelled = false;
+  let settled = false;
+
+  const promise = new Promise<{ exitCode: number; reason?: string }>((resolve) => {
+    const cleanupListeners = () => {
+      worker.onmessage = null;
+      worker.onerror = null;
+    };
+
+    worker.onmessage = (event: MessageEvent<WorkerToMainMessage>) => {
+      if (cancelled || settled) return;
+      const msg = event.data;
+      if (msg.type === 'stdout') {
+        options.onStdout?.(msg.text);
+      } else if (msg.type === 'stderr') {
+        options.onStderr?.(msg.text);
+      } else if (msg.type === 'plot') {
+        options.onPlot?.(msg.dataUrl);
+      } else if (msg.type === 'stdin-request') {
+        options.onStdinRequest?.(msg.requestId, msg.prompt || 'Enter input: ');
+      } else if (msg.type === 'complete') {
+        settled = true;
+        cleanupListeners();
+        resolve({ exitCode: msg.exitCode ?? 0, reason: msg.reason });
+      }
+    };
+
+    worker.onerror = (err) => {
+      if (cancelled || settled) return;
+      settled = true;
+      cleanupListeners();
+      terminatePythonWorker();
+      options.onStderr?.(`[Python Worker Error] ${err?.message || 'Worker crashed'}\n`);
+      resolve({ exitCode: 1, reason: 'worker-crash' });
+    };
+  });
+
+  const runRequest: RunRequest = {
+    runId: `py-run-${Date.now()}`,
+    project,
+    stdin: options.stdin,
+    settings: {
+      maxRunTimeMs: 60000,
+      maxOutputBytes: 1024 * 1024,
+      maxFiles: 100,
+      maxProjectBytes: 10 * 1024 * 1024,
+    },
+    mode: 'normal',
+  };
+
+  worker.postMessage({
+    type: 'run',
+    request: runRequest,
+    indexURL: options.indexURL,
+  } satisfies MainToWorkerMessage);
+
+  return {
+    supplyInput: (requestId: string, text: string) => {
+      if (cancelled || settled) return;
+      worker.postMessage({
+        type: 'stdin-response',
+        requestId,
+        text,
+      } satisfies MainToWorkerMessage);
+    },
+    stop: () => {
+      cancelled = true;
+      terminatePythonWorker();
+    },
+    promise,
+  };
 }

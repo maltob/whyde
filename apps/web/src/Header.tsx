@@ -205,6 +205,7 @@ export const Header: React.FC<HeaderProps> = ({
         ) : !isRunning ? (
           <button
             aria-label="Run Code"
+            title="Run Code (Ctrl+Enter)"
             onClick={onRun}
             style={{
               backgroundColor: '#16a34a',

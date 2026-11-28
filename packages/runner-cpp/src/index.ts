@@ -6,6 +6,7 @@ import {
   LanguageId,
 } from '@ide/execution-contracts';
 import { CppToolchainManifest, DEFAULT_CPP_TOOLCHAIN_MANIFEST } from './manifest.js';
+import { compileAndRunCpp, CompileAndRunOptions, CompileAndRunResult } from './compiler.js';
 
 export interface CppWorkerBridge {
   postMessage(msg: any): void;
@@ -181,3 +182,73 @@ export class CppRuntimeProvider implements RuntimeProvider {
 
 export * from './manifest.js';
 export * from './compiler.js';
+
+let sharedCppWorker: Worker | null = null;
+
+export function terminateCppWorker(): void {
+  if (sharedCppWorker) {
+    try {
+      sharedCppWorker.terminate();
+    } catch {}
+    sharedCppWorker = null;
+  }
+}
+
+export function compileAndRunCppInWorker(
+  options: CompileAndRunOptions
+): Promise<CompileAndRunResult> {
+  if (typeof Worker === 'undefined') {
+    return compileAndRunCpp(options);
+  }
+
+  if (!sharedCppWorker) {
+    sharedCppWorker = new Worker(new URL('./worker.js', import.meta.url), {
+      type: 'module',
+    });
+  }
+
+  const worker = sharedCppWorker;
+
+  return new Promise<CompileAndRunResult>((resolve) => {
+    let settled = false;
+    const cleanup = () => {
+      worker.onmessage = null;
+      worker.onerror = null;
+    };
+
+    worker.onmessage = (event: MessageEvent<any>) => {
+      if (settled) return;
+      const msg = event.data;
+      if (msg.type === 'info') {
+        options.onInfo?.(msg.text);
+      } else if (msg.type === 'stdout') {
+        options.onStdout(msg.text);
+      } else if (msg.type === 'stderr') {
+        options.onStderr(msg.text);
+      } else if (msg.type === 'stdin-request') {
+        options.onEvent?.(msg);
+      } else if (msg.type === 'result') {
+        settled = true;
+        cleanup();
+        resolve(msg.res as CompileAndRunResult);
+      }
+    };
+
+    worker.onerror = (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      terminateCppWorker();
+      options.onStderr(`[C++ Worker Error] ${err?.message || 'Worker crashed'}\n`);
+      resolve({ exitCode: 1 });
+    };
+
+    worker.postMessage({
+      type: 'compile-and-run-direct',
+      files: options.files,
+      standard: options.standard || 'c++17',
+      stdin: options.stdin,
+      compiledWasm: options.compiledWasm,
+    });
+  });
+}

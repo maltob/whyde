@@ -263,6 +263,22 @@ export const XtermTerminal: React.FC<TerminalProps> = ({
             <ImageIcon size={13} />
             <span>PLOTS {plots.length > 0 ? `(${plots.length})` : ''}</span>
           </button>
+
+          {pendingStdin && (
+            <span
+              style={{
+                fontSize: '0.72rem',
+                padding: '2px 8px',
+                borderRadius: '9999px',
+                backgroundColor: 'rgba(251, 191, 36, 0.15)',
+                border: '1px solid rgba(251, 191, 36, 0.45)',
+                color: '#fbbf24',
+                fontWeight: 600,
+              }}
+            >
+              Waiting for input...
+            </span>
+          )}
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
           <button

@@ -22,6 +22,7 @@ interface EditorProps {
   showSuggestButton?: boolean;
   allFilePaths?: string[];
   allFiles?: { path: string; content: string }[];
+  onRun?: () => void;
   onChange: (newContent: string) => void;
 }
 
@@ -60,6 +61,7 @@ export const Editor: React.FC<EditorProps> = ({
   showSuggestButton = true,
   allFilePaths = [],
   allFiles = [],
+  onRun,
   onChange,
 }) => {
   const [internalSyntaxColoring, setInternalSyntaxColoring] = useState<boolean>(syntaxColoring);
@@ -67,6 +69,7 @@ export const Editor: React.FC<EditorProps> = ({
   const [formattedFeedback, setFormattedFeedback] = useState<boolean>(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const preRef = useRef<HTMLPreElement>(null);
+  const gutterRef = useRef<HTMLDivElement>(null);
 
   // Suggestions state
   const [suggestions, setSuggestions] = useState<SuggestionItem[]>([]);
@@ -111,7 +114,7 @@ export const Editor: React.FC<EditorProps> = ({
       setSelectedIndex(0);
       setSuggestionRange({ start: res.replaceStart, end: cursor });
 
-      // Approximate coordinates based on line count and character offset
+      // Compute viewport-relative coordinates accounting for scroll offset and gutter width
       const textBefore = text.slice(0, cursor);
       const lines = textBefore.split('\n');
       const curLineIdx = lines.length - 1;
@@ -119,8 +122,12 @@ export const Editor: React.FC<EditorProps> = ({
 
       const lineHeight = 22.4; // 14px * 1.6
       const charWidth = 8.4; // monospace approx
-      const top = Math.min((curLineIdx + 1) * lineHeight + 18, 400);
-      const left = Math.min(colIdx * charWidth + 18, 500);
+      const scrollTop = textareaRef.current?.scrollTop ?? 0;
+      const scrollLeft = textareaRef.current?.scrollLeft ?? 0;
+      const maxTop = Math.max(24, (textareaRef.current?.clientHeight ?? 400) - 40);
+      const maxLeft = Math.max(48, (textareaRef.current?.clientWidth ?? 540) - 240);
+      const top = Math.max(8, Math.min((curLineIdx + 1) * lineHeight + 18 - scrollTop, maxTop));
+      const left = Math.max(48, Math.min(48 + colIdx * charWidth + 18 - scrollLeft, maxLeft));
       setDropdownPos({ top, left });
     } else {
       setSuggestions([]);
@@ -154,6 +161,9 @@ export const Editor: React.FC<EditorProps> = ({
       preRef.current.scrollTop = textareaRef.current.scrollTop;
       preRef.current.scrollLeft = textareaRef.current.scrollLeft;
     }
+    if (textareaRef.current && gutterRef.current) {
+      gutterRef.current.scrollTop = textareaRef.current.scrollTop;
+    }
   };
 
   const handleFormat = () => {
@@ -164,6 +174,43 @@ export const Editor: React.FC<EditorProps> = ({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    // Run shortcut: Ctrl+Enter / Cmd+Enter
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+      e.preventDefault();
+      setSuggestions([]);
+      onRun?.();
+      return;
+    }
+
+    // Toggle line comment shortcut: Ctrl+/ / Cmd+/
+    if ((e.ctrlKey || e.metaKey) && e.key === '/') {
+      e.preventDefault();
+      const target = e.currentTarget;
+      const start = target.selectionStart;
+      const end = target.selectionEnd;
+      const prefix = lang === 'python' ? '#' : '//';
+      const lineStart = content.lastIndexOf('\n', start - 1) + 1;
+      let lineEnd = content.indexOf('\n', end);
+      if (lineEnd === -1) lineEnd = content.length;
+
+      const selectedLines = content.substring(lineStart, lineEnd).split('\n');
+      const allCommented = selectedLines.every((l) => l.trim() === '' || l.trimStart().startsWith(prefix));
+      const toggled = selectedLines.map((l) => {
+        if (l.trim() === '') return l;
+        if (allCommented) {
+          return l.replace(new RegExp(`^(\\s*)${prefix === '#' ? '#' : '\\/\\/'} ?`), '$1');
+        }
+        return l.replace(/^(\s*)/, `$1${prefix} `);
+      });
+      const updated = content.substring(0, lineStart) + toggled.join('\n') + content.substring(lineEnd);
+      onChange(updated);
+      requestAnimationFrame(() => {
+        target.selectionStart = lineStart;
+        target.selectionEnd = lineStart + toggled.join('\n').length;
+      });
+      return;
+    }
+
     // Autocomplete popup keyboard navigation
     if (suggestions.length > 0) {
       if (e.key === 'ArrowDown') {
@@ -287,7 +334,7 @@ export const Editor: React.FC<EditorProps> = ({
         overflow: 'hidden',
       }}
     >
-      {/* Tab & Action Header */}
+      {/* Editor Toolbar */}
       <div
         style={{
           display: 'flex',
@@ -295,21 +342,12 @@ export const Editor: React.FC<EditorProps> = ({
           alignItems: 'center',
           backgroundColor: '#090d16',
           borderBottom: '1px solid #1e293b',
-          padding: '0 12px 0 0',
+          padding: '5px 12px',
         }}
       >
-        <div
-          style={{
-            padding: '8px 16px',
-            backgroundColor: '#0f172a',
-            color: '#38bdf8',
-            fontSize: '0.85rem',
-            borderTop: '2px solid #38bdf8',
-            fontWeight: 500,
-          }}
-        >
-          {filePath}
-        </div>
+        <span style={{ fontSize: '0.72rem', color: '#64748b' }}>
+          Ctrl+Enter to Run · Ctrl+/ to Comment
+        </span>
 
         {/* Toolbar: Suggestion Toggle, Color Coding Toggle & Code Formatter */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -379,82 +417,111 @@ export const Editor: React.FC<EditorProps> = ({
         </div>
       </div>
 
-      {/* Editor Container with Overlay Highlighting */}
+      {/* Editor Container with Line Numbers & Overlay Highlighting */}
       <div
         style={{
           position: 'relative',
           flex: 1,
           overflow: 'hidden',
           backgroundColor: '#090d16',
+          display: 'flex',
         }}
       >
-        {/* Syntax Highlighting Underlay */}
-        {activeColoring && lang !== 'plaintext' && (
-          <pre
-            ref={preRef}
-            aria-hidden="true"
+        {/* Line Number Gutter */}
+        <div
+          ref={gutterRef}
+          aria-hidden="true"
+          style={{
+            width: '48px',
+            flexShrink: 0,
+            padding: '16px 8px 16px 0',
+            backgroundColor: '#090d16',
+            borderRight: '1px solid #1e293b',
+            color: '#475569',
+            fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+            fontSize: '14px',
+            lineHeight: '1.6',
+            textAlign: 'right',
+            userSelect: 'none',
+            overflow: 'hidden',
+            boxSizing: 'border-box',
+          }}
+        >
+          {content.split('\n').map((_, idx) => (
+            <div key={idx}>{idx + 1}</div>
+          ))}
+        </div>
+
+        {/* Code Area */}
+        <div style={{ position: 'relative', flex: 1, overflow: 'hidden' }}>
+          {/* Syntax Highlighting Underlay */}
+          {activeColoring && lang !== 'plaintext' && (
+            <pre
+              ref={preRef}
+              aria-hidden="true"
+              style={{
+                position: 'absolute',
+                top: 0,
+                left: 0,
+                right: 0,
+                bottom: 0,
+                margin: 0,
+                padding: '16px',
+                fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+                fontSize: '14px',
+                lineHeight: '1.6',
+                whiteSpace: 'pre',
+                overflow: 'hidden',
+                pointerEvents: 'none',
+                backgroundColor: 'transparent',
+                boxSizing: 'border-box',
+              }}
+              dangerouslySetInnerHTML={{ __html: highlightedHtml }}
+            />
+          )}
+
+          {/* Input Textarea Overlay */}
+          <textarea
+            ref={textareaRef}
+            aria-label="Source Code"
+            aria-autocomplete={activeSuggest ? 'list' : 'none'}
+            aria-expanded={suggestions.length > 0}
+            value={content}
+            onChange={(e) => {
+              onChange(e.target.value);
+              const cursor = e.target.selectionStart;
+              updateSuggestions(e.target.value, cursor);
+            }}
+            onKeyDown={handleKeyDown}
+            onClick={(e) => {
+              const cursor = (e.target as HTMLTextAreaElement).selectionStart;
+              updateSuggestions(content, cursor);
+            }}
+            onScroll={handleScroll}
+            spellCheck={false}
             style={{
               position: 'absolute',
               top: 0,
               left: 0,
-              right: 0,
-              bottom: 0,
-              margin: 0,
+              width: '100%',
+              height: '100%',
+              backgroundColor: activeColoring && lang !== 'plaintext' ? 'transparent' : '#090d16',
+              color: activeColoring && lang !== 'plaintext' ? 'transparent' : '#f8fafc',
+              caretColor: '#38bdf8',
+              border: 'none',
               padding: '16px',
               fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
               fontSize: '14px',
               lineHeight: '1.6',
+              outline: 'none',
+              resize: 'none',
               whiteSpace: 'pre',
-              overflow: 'hidden',
-              pointerEvents: 'none',
-              backgroundColor: 'transparent',
+              overflowWrap: 'normal',
+              overflow: 'auto',
               boxSizing: 'border-box',
             }}
-            dangerouslySetInnerHTML={{ __html: highlightedHtml }}
           />
-        )}
-
-        {/* Input Textarea Overlay */}
-        <textarea
-          ref={textareaRef}
-          aria-label="Source Code"
-          aria-autocomplete={activeSuggest ? 'list' : 'none'}
-          aria-expanded={suggestions.length > 0}
-          value={content}
-          onChange={(e) => {
-            onChange(e.target.value);
-            const cursor = e.target.selectionStart;
-            updateSuggestions(e.target.value, cursor);
-          }}
-          onKeyDown={handleKeyDown}
-          onClick={(e) => {
-            const cursor = (e.target as HTMLTextAreaElement).selectionStart;
-            updateSuggestions(content, cursor);
-          }}
-          onScroll={handleScroll}
-          spellCheck={false}
-          style={{
-            position: 'absolute',
-            top: 0,
-            left: 0,
-            width: '100%',
-            height: '100%',
-            backgroundColor: activeColoring && lang !== 'plaintext' ? 'transparent' : '#090d16',
-            color: activeColoring && lang !== 'plaintext' ? 'transparent' : '#f8fafc',
-            caretColor: '#38bdf8',
-            border: 'none',
-            padding: '16px',
-            fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
-            fontSize: '14px',
-            lineHeight: '1.6',
-            outline: 'none',
-            resize: 'none',
-            whiteSpace: 'pre',
-            overflowWrap: 'normal',
-            overflow: 'auto',
-            boxSizing: 'border-box',
-          }}
-        />
+        </div>
 
         {/* Code Suggestions Popup */}
         {suggestions.length > 0 && dropdownPos && (

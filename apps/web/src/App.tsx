@@ -8,8 +8,8 @@ import { Editor } from './Editor.js';
 import { XtermTerminal } from './XtermTerminal.js';
 import { STARTER_PROJECTS, BLANK_PROJECTS } from './templates.js';
 import { executeClientSideCode } from './clientExecutor.js';
-import { executePythonInPyodide } from '@ide/runner-python';
-import { compileAndRunCpp } from '@ide/runner-cpp';
+import { executePythonInWorker, terminatePythonWorker, PythonWorkerRunHandle } from '@ide/runner-python';
+import { compileAndRunCppInWorker, terminateCppWorker } from '@ide/runner-cpp';
 import { compileAndRunJava } from '@ide/runner-java';
 import { parseUrlHash, setUrlHash } from './hashParams.js';
 import { yieldToMainThread } from './yieldHelper.js';
@@ -53,6 +53,16 @@ export const App: React.FC = () => {
   const [suppliedInputs, setSuppliedInputs] = useState<string[]>([]);
   const lastOutputLengthRef = useRef<number>(0);
   const compiledWasmRef = useRef<Uint8Array | null>(null);
+  const activeRunIdRef = useRef<number>(0);
+  const pythonRunHandleRef = useRef<PythonWorkerRunHandle | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const showNotice = (msg: string) => {
+    setNotice(msg);
+    setTimeout(() => {
+      setNotice((prev) => (prev === msg ? null : prev));
+    }, 3500);
+  };
 
   const handleSplitterMouseDown = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -176,7 +186,15 @@ export const App: React.FC = () => {
       updatedFiles = project.files.filter((f) => f.path !== cleanPath);
     }
     if (updatedFiles.length === 0) return;
-    const updatedProj = { ...project, files: updatedFiles, updatedAt: new Date().toISOString() };
+    const nextEntrypoint = updatedFiles.some((f) => f.path === project.entrypoint)
+      ? project.entrypoint
+      : updatedFiles[0].path;
+    const updatedProj = {
+      ...project,
+      entrypoint: nextEntrypoint,
+      files: updatedFiles,
+      updatedAt: new Date().toISOString(),
+    };
     setProject(updatedProj);
     if (!updatedFiles.some((f) => f.path === activeFilePath)) {
       setActiveFilePath(updatedFiles[0].path);
@@ -190,11 +208,18 @@ export const App: React.FC = () => {
     if (!cleanNew || cleanOld === cleanNew) return;
 
     if (project.files.some((f) => f.path === cleanNew)) {
-      alert(`A file with name "${cleanNew}" already exists.`);
+      showNotice(`A file with name "${cleanNew}" already exists.`);
       return;
     }
 
     let activePathUpdated = activeFilePath;
+    let nextEntrypoint = project.entrypoint;
+    if (project.entrypoint === cleanOld) {
+      nextEntrypoint = cleanNew;
+    } else if (project.entrypoint.startsWith(cleanOld + '/')) {
+      nextEntrypoint = cleanNew + project.entrypoint.slice(cleanOld.length);
+    }
+
     const updatedFiles = project.files.map((f) => {
       if (f.path === cleanOld) {
         if (activeFilePath === cleanOld) {
@@ -213,15 +238,16 @@ export const App: React.FC = () => {
       return f;
     });
 
-    const updatedProj = { ...project, files: updatedFiles, updatedAt: new Date().toISOString() };
+    const updatedProj = {
+      ...project,
+      entrypoint: nextEntrypoint,
+      files: updatedFiles,
+      updatedAt: new Date().toISOString(),
+    };
     setProject(updatedProj);
     if (activePathUpdated !== activeFilePath) {
       setActiveFilePath(activePathUpdated);
-      setUrlHash({
-        lang: project.language,
-        file: activePathUpdated,
-        highlight: syntaxColoring,
-      });
+      syncUrlHash({ file: activePathUpdated });
     }
     autoSaveRef.current?.scheduleSave(updatedProj);
   };
@@ -302,19 +328,39 @@ export const App: React.FC = () => {
     setCopiedShare(false);
   };
 
+  const syncUrlHash = (overrides: {
+    lang?: 'python' | 'java' | 'cpp' | 'javascript';
+    blank?: boolean;
+    file?: string;
+    highlight?: boolean;
+    codeSuggest?: boolean;
+    hideNewProject?: boolean;
+  } = {}) => {
+    setUrlHash({
+      lang: overrides.lang ?? project.language,
+      blank: overrides.blank,
+      file: overrides.file ?? activeFilePath,
+      highlight: overrides.highlight ?? syntaxColoring,
+      codeSuggest: overrides.codeSuggest ?? codeSuggest,
+      hideNewProject: overrides.hideNewProject ?? initialHash.hideNewProject,
+    });
+  };
+
   const handleNewProject = async (lang: 'python' | 'java' | 'cpp' | 'javascript', blank: boolean = false) => {
+    activeRunIdRef.current++;
     const newProj = blank ? BLANK_PROJECTS[lang]() : STARTER_PROJECTS[lang]();
     setProject(newProj);
     setActiveFilePath(newProj.entrypoint);
     setLogs([]);
+    setPlots([]);
     setPendingStdin(null);
     setSuppliedInputs([]);
     setIsRunning(false);
-    setUrlHash({
+    setExecutionPhase('idle');
+    syncUrlHash({
       lang,
       blank: blank ? true : undefined,
       file: newProj.entrypoint,
-      highlight: syntaxColoring,
     });
     const rev = await repo.save(newProj);
     autoSaveRef.current?.setInitialRevision(rev);
@@ -322,55 +368,70 @@ export const App: React.FC = () => {
 
   const handleRun = async () => {
     if (isRunning) return;
+    const runId = ++activeRunIdRef.current;
+    const entryFile = project.files.find((f) => f.path === project.entrypoint) || activeFile;
+
     setIsRunning(true);
     setExecutionPhase(project.language === 'cpp' ? 'compiling' : 'running');
+    setPendingStdin(null);
     setSuppliedInputs([]);
     lastOutputLengthRef.current = 0;
     setLogs((prev) => [
       ...prev,
-      { type: 'info', text: `[Browser IDE] Compiling and running ${project.language} (${activeFile.path})...\n` },
+      { type: 'info', text: `[Browser IDE] Compiling and running ${project.language} (${entryFile.path})...\n` },
     ]);
 
     // Yield to the browser event loop so React flushes DOM updates and paints the animated "Compiling..." button
     // before CPU-bound WebAssembly execution starts on the main thread.
     await yieldToMainThread();
+    if (activeRunIdRef.current !== runId) return;
 
     if (project.language === 'python') {
       const localPyodideUrl = typeof window !== 'undefined'
         ? (window.location.origin + window.location.pathname.replace(/\/[^\/]*$/, '/') + 'pyodide/')
         : undefined;
-      executePythonInPyodide(project, {
+      const handle = executePythonInWorker(project, {
         indexURL: localPyodideUrl,
         stdin: undefined,
         onStdout: (text) => {
+          if (activeRunIdRef.current !== runId) return;
           setLogs((prev) => [...prev, { type: 'stdout', text }]);
         },
         onStderr: (text) => {
+          if (activeRunIdRef.current !== runId) return;
           setLogs((prev) => [...prev, { type: 'stderr', text }]);
         },
         onPlot: (dataUrl) => {
+          if (activeRunIdRef.current !== runId) return;
           setPlots((prev) => [...prev, dataUrl]);
         },
-        requestStdin: async (prompt) => {
-          return new Promise<string>((resolve) => {
-            const reqId = `py-stdin-${Date.now()}`;
-            (window as any).__pyodide_stdin_resolver = resolve;
-            setPendingStdin({
-              requestId: reqId,
-              prompt: prompt || 'Enter input: ',
-            });
+        onStdinRequest: (reqId, prompt) => {
+          if (activeRunIdRef.current !== runId) return;
+          setPendingStdin({
+            requestId: reqId,
+            prompt: prompt || 'Enter input: ',
           });
         },
-      }).then(
+      });
+      pythonRunHandleRef.current = handle;
+      handle.promise.then(
         (res) => {
+          if (activeRunIdRef.current !== runId) return;
+          pythonRunHandleRef.current = null;
           setLogs((prev) => [
             ...prev,
             { type: 'info', text: `[Browser IDE] Program completed with exit code ${res.exitCode}.\n` },
           ]);
+          setPendingStdin(null);
+          setExecutionPhase('idle');
           setIsRunning(false);
         },
         (err) => {
+          if (activeRunIdRef.current !== runId) return;
+          pythonRunHandleRef.current = null;
           setLogs((prev) => [...prev, { type: 'stderr', text: `[Browser IDE Error] ${err?.message || err}\n` }]);
+          setPendingStdin(null);
+          setExecutionPhase('idle');
           setIsRunning(false);
         }
       );
@@ -384,26 +445,28 @@ export const App: React.FC = () => {
         filesMap[f.path] = f.content;
       }
 
-      let runOutput = '';
-      compileAndRunCpp({
+      compileAndRunCppInWorker({
         files: filesMap,
         standard: 'c++17',
         stdin: undefined,
         onInfo: (text) => {
+          if (activeRunIdRef.current !== runId) return;
           if (text.includes('Executing WASI binary') || text.includes('Using cached')) {
             setExecutionPhase('running');
           }
           setLogs((prev) => [...prev, { type: 'info', text }]);
         },
         onStdout: (text) => {
-          runOutput += text;
+          if (activeRunIdRef.current !== runId) return;
           lastOutputLengthRef.current += text.length;
           setLogs((prev) => [...prev, { type: 'stdout', text }]);
         },
         onStderr: (text) => {
+          if (activeRunIdRef.current !== runId) return;
           setLogs((prev) => [...prev, { type: 'stderr', text }]);
         },
         onEvent: (event) => {
+          if (activeRunIdRef.current !== runId) return;
           if (event.type === 'stdin-request') {
             setPendingStdin({
               requestId: event.requestId,
@@ -413,6 +476,7 @@ export const App: React.FC = () => {
         },
       }).then(
         (res) => {
+          if (activeRunIdRef.current !== runId) return;
           if (res.compiledWasm) {
             compiledWasmRef.current = res.compiledWasm;
           }
@@ -432,7 +496,9 @@ export const App: React.FC = () => {
           }
         },
         (err) => {
+          if (activeRunIdRef.current !== runId) return;
           setLogs((prev) => [...prev, { type: 'stderr', text: `[Browser IDE Error] ${err?.message || err}\n` }]);
+          setPendingStdin(null);
           setExecutionPhase('idle');
           setIsRunning(false);
         }
@@ -444,19 +510,21 @@ export const App: React.FC = () => {
       compileAndRunJava(project, {
         stdin: undefined,
         onStdout: (text) => {
+          if (activeRunIdRef.current !== runId) return;
           lastOutputLengthRef.current += text.length;
           setLogs((prev) => [...prev, { type: 'stdout', text }]);
         },
         onStderr: (text) => {
+          if (activeRunIdRef.current !== runId) return;
           setLogs((prev) => [...prev, { type: 'stderr', text }]);
         },
         onPlot: (dataUrl) => {
+          if (activeRunIdRef.current !== runId) return;
           setPlots((prev) => [...prev, dataUrl]);
         },
         onEvent: (event) => {
-          if (event.type === 'plot') {
-            setPlots((prev) => [...prev, event.dataUrl]);
-          } else if (event.type === 'stdin-request') {
+          if (activeRunIdRef.current !== runId) return;
+          if (event.type === 'stdin-request') {
             setPendingStdin({
               requestId: event.requestId,
               prompt: event.prompt || 'Enter input: ',
@@ -465,6 +533,7 @@ export const App: React.FC = () => {
         },
       }).then(
         (res) => {
+          if (activeRunIdRef.current !== runId) return;
           if (res.requiresStdin) {
             setPendingStdin({
               requestId: res.requiresStdin.requestId,
@@ -475,11 +544,16 @@ export const App: React.FC = () => {
               ...prev,
               { type: 'info', text: `[Browser IDE] Program completed with exit code ${res.exitCode}.\n` },
             ]);
+            setPendingStdin(null);
+            setExecutionPhase('idle');
             setIsRunning(false);
           }
         },
         (err) => {
+          if (activeRunIdRef.current !== runId) return;
           setLogs((prev) => [...prev, { type: 'stderr', text: `[Browser IDE Error] ${err?.message || err}\n` }]);
+          setPendingStdin(null);
+          setExecutionPhase('idle');
           setIsRunning(false);
         }
       );
@@ -487,15 +561,17 @@ export const App: React.FC = () => {
     }
 
     setTimeout(() => {
+      if (activeRunIdRef.current !== runId) return;
       const result = executeClientSideCode(
         project.language,
-        activeFile.content,
+        entryFile.content,
         undefined,
         project.files
       );
 
       if (result.stderr) {
         setLogs((prev) => [...prev, { type: 'stderr', text: result.stderr }]);
+        setExecutionPhase('idle');
         setIsRunning(false);
         return;
       }
@@ -519,21 +595,21 @@ export const App: React.FC = () => {
           ...prev,
           { type: 'info', text: `[Browser IDE] Program completed with exit code ${result.exitCode}.\n` },
         ]);
+        setExecutionPhase('idle');
         setIsRunning(false);
       }
     }, 200);
   };
 
   const handleSupplyStdin = (requestId: string, input: string) => {
+    const runId = activeRunIdRef.current;
     const nextInputs = [...suppliedInputs, input];
     setSuppliedInputs(nextInputs);
 
-    if (project.language === 'python' && (window as any).__pyodide_stdin_resolver) {
-      const resolver = (window as any).__pyodide_stdin_resolver;
-      (window as any).__pyodide_stdin_resolver = null;
+    if (project.language === 'python' && pythonRunHandleRef.current) {
       setPendingStdin(null);
       setLogs((prev) => [...prev, { type: 'stdout', text: input + '\n' }]);
-      resolver(input);
+      pythonRunHandleRef.current.supplyInput(requestId, input);
       return;
     }
 
@@ -544,7 +620,7 @@ export const App: React.FC = () => {
       }
 
       let runOutput = '';
-      compileAndRunCpp({
+      compileAndRunCppInWorker({
         files: filesMap,
         standard: 'c++17',
         stdin: nextInputs.join('\n'),
@@ -553,9 +629,11 @@ export const App: React.FC = () => {
           runOutput += text;
         },
         onStderr: (text) => {
+          if (activeRunIdRef.current !== runId) return;
           setLogs((prev) => [...prev, { type: 'stderr', text }]);
         },
         onEvent: (event) => {
+          if (activeRunIdRef.current !== runId) return;
           if (event.type === 'stdin-request') {
             setPendingStdin({
               requestId: event.requestId,
@@ -565,6 +643,7 @@ export const App: React.FC = () => {
         },
       }).then(
         (res) => {
+          if (activeRunIdRef.current !== runId) return;
           if (res.compiledWasm) {
             compiledWasmRef.current = res.compiledWasm;
           }
@@ -590,7 +669,9 @@ export const App: React.FC = () => {
           }
         },
         (err) => {
+          if (activeRunIdRef.current !== runId) return;
           setLogs((prev) => [...prev, { type: 'stderr', text: `[Browser IDE Error] ${err?.message || err}\n` }]);
+          setPendingStdin(null);
           setExecutionPhase('idle');
           setIsRunning(false);
         }
@@ -606,9 +687,15 @@ export const App: React.FC = () => {
           runOutput += text;
         },
         onStderr: (text) => {
+          if (activeRunIdRef.current !== runId) return;
           setLogs((prev) => [...prev, { type: 'stderr', text }]);
         },
+        onPlot: (dataUrl) => {
+          if (activeRunIdRef.current !== runId) return;
+          setPlots((prev) => [...prev, dataUrl]);
+        },
         onEvent: (event) => {
+          if (activeRunIdRef.current !== runId) return;
           if (event.type === 'stdin-request') {
             setPendingStdin({
               requestId: event.requestId,
@@ -618,6 +705,7 @@ export const App: React.FC = () => {
         },
       }).then(
         (res) => {
+          if (activeRunIdRef.current !== runId) return;
           const newSegment = runOutput.slice(lastOutputLengthRef.current);
           lastOutputLengthRef.current = runOutput.length;
           if (newSegment) {
@@ -640,7 +728,9 @@ export const App: React.FC = () => {
           }
         },
         (err) => {
+          if (activeRunIdRef.current !== runId) return;
           setLogs((prev) => [...prev, { type: 'stderr', text: `[Browser IDE Error] ${err?.message || err}\n` }]);
+          setPendingStdin(null);
           setExecutionPhase('idle');
           setIsRunning(false);
         }
@@ -649,9 +739,10 @@ export const App: React.FC = () => {
     }
 
     // Resume execution with the supplied inputs
+    const entryFile = project.files.find((f) => f.path === project.entrypoint) || activeFile;
     const result = executeClientSideCode(
       project.language,
-      activeFile.content,
+      entryFile.content,
       nextInputs,
       project.files
     );
@@ -678,11 +769,19 @@ export const App: React.FC = () => {
         { type: 'info', text: `[Browser IDE] Program completed with exit code ${result.exitCode}.\n` },
       ]);
       setPendingStdin(null);
+      setExecutionPhase('idle');
       setIsRunning(false);
     }
   };
 
   const handleStop = () => {
+    activeRunIdRef.current++;
+    if (pythonRunHandleRef.current) {
+      pythonRunHandleRef.current.stop();
+      pythonRunHandleRef.current = null;
+    }
+    terminatePythonWorker();
+    terminateCppWorker();
     setIsRunning(false);
     setExecutionPhase('idle');
     setPendingStdin(null);
@@ -694,20 +793,12 @@ export const App: React.FC = () => {
 
   const handleToggleSyntaxColoring = (enabled: boolean) => {
     setSyntaxColoring(enabled);
-    setUrlHash({
-      lang: project.language,
-      file: activeFilePath,
-      highlight: enabled,
-    });
+    syncUrlHash({ highlight: enabled });
   };
 
   const handleSelectFile = (path: string) => {
     setActiveFilePath(path);
-    setUrlHash({
-      lang: project.language,
-      file: path,
-      highlight: syntaxColoring,
-    });
+    syncUrlHash({ file: path });
   };
 
   return (
@@ -781,7 +872,7 @@ export const App: React.FC = () => {
                       gap: '6px',
                     }}
                   >
-                    <span>{activeFile.path.split('/').pop()}</span>
+                    <span>{activeFile.path}</span>
                   </button>
                   <button
                     onClick={() => {
@@ -817,16 +908,12 @@ export const App: React.FC = () => {
                       codeSuggest={codeSuggest}
                       onToggleCodeSuggest={(enabled) => {
                         setCodeSuggest(enabled);
-                        setUrlHash({
-                          lang: project.language as any,
-                          highlight: syntaxColoring,
-                          codeSuggest: enabled,
-                          file: activeFilePath,
-                        });
+                        syncUrlHash({ codeSuggest: enabled });
                       }}
                       showSuggestButton={initialHash.codeSuggest !== false}
                       allFilePaths={project.files.map((f) => f.path)}
                       allFiles={project.files.map((f) => ({ path: f.path, content: f.content }))}
+                      onRun={handleRun}
                       onChange={handleContentChange}
                     />
                   </div>
@@ -888,6 +975,38 @@ export const App: React.FC = () => {
           })()}
         </div>
       </div>
+
+      {/* Non-blocking Toast Notice */}
+      {notice && (
+        <div
+          role="status"
+          style={{
+            position: 'fixed',
+            bottom: '20px',
+            right: '20px',
+            backgroundColor: '#1e293b',
+            border: '1px solid #f59e0b',
+            color: '#fef3c7',
+            padding: '10px 16px',
+            borderRadius: '6px',
+            fontSize: '0.85rem',
+            boxShadow: '0 10px 25px -5px rgba(0, 0, 0, 0.5)',
+            zIndex: 99999,
+            display: 'flex',
+            alignItems: 'center',
+            gap: '10px',
+          }}
+        >
+          <span>{notice}</span>
+          <button
+            onClick={() => setNotice(null)}
+            aria-label="Dismiss"
+            style={{ background: 'none', border: 'none', color: '#94a3b8', cursor: 'pointer', fontSize: '0.9rem' }}
+          >
+            ✕
+          </button>
+        </div>
+      )}
 
       {/* Share Snapshot Modal */}
       {shareModalOpen && (() => {
