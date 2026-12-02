@@ -291,21 +291,52 @@ function runJavaScript(
     }
   );
 
+  class StdinRequiredError extends Error {}
+  class ProcessExitError extends Error {
+    code: number;
+    constructor(code: number) {
+      super(`Process exited with code ${code}`);
+      this.code = code;
+    }
+  }
+
   // Node.js 'readline' emulation
   const virtualReadline = {
     createInterface: (_options?: any) => ({
       question: (query: string, callback: (answer: string) => void) => {
         const answer = customPrompt(query);
-        if (answer !== null) {
-          callback(answer);
-        }
+        callback(answer);
       },
       close: () => {},
       on: (_event: string, _listener: any) => {},
     }),
   };
 
-  const customPrompt = (msg?: string): string | null => {
+  const virtualProcess = {
+    stdin: { isTTY: true },
+    stdout: {
+      write: (chunk: any) => {
+        stdout += String(chunk);
+        return true;
+      },
+    },
+    stderr: {
+      write: (chunk: any) => {
+        stderr += String(chunk);
+        return true;
+      },
+    },
+    argv: ['node', 'src/main.js'],
+    env: {},
+    exit: (code = 0) => {
+      throw new ProcessExitError(Number(code) || 0);
+    },
+  };
+
+  const customPrompt = (msg?: string): string => {
+    if (typeof msg === 'string' && msg.length > 0) {
+      stdout += msg;
+    }
     if (inputQueue.length > 0) {
       return inputQueue.shift()!;
     }
@@ -313,7 +344,7 @@ function runJavaScript(
       requestId: `js-stdin-${Date.now()}`,
       prompt: msg || 'Enter input: ',
     };
-    return null;
+    throw new StdinRequiredError('Waiting for stdin');
   };
 
   try {
@@ -322,6 +353,7 @@ function runJavaScript(
       'console',
       'prompt',
       'require',
+      'process',
       'window',
       'document',
       'location',
@@ -370,6 +402,7 @@ function runJavaScript(
         }
         throw new Error(`Cannot find module '${modulePath}'`);
       },
+      virtualProcess,
       undefined, // window
       undefined, // document
       undefined, // location
@@ -402,6 +435,21 @@ function runJavaScript(
       exitCode: stderr ? 1 : 0,
     };
   } catch (err: any) {
+    if (err instanceof StdinRequiredError && waitingForStdin) {
+      return {
+        stdout,
+        stderr,
+        exitCode: 0,
+        requiresStdin: waitingForStdin,
+      };
+    }
+    if (err instanceof ProcessExitError) {
+      return {
+        stdout: stdout || (stderr || err.code !== 0 ? '' : 'Program completed with no output.\n'),
+        stderr,
+        exitCode: err.code,
+      };
+    }
     return {
       stdout,
       stderr: stderr + `Error: ${err?.message || err}\n`,

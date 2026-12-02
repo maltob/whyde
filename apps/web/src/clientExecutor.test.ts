@@ -253,5 +253,39 @@ rl.question("What is your favorite color? ", (color) => {
       expect(step2.exitCode).toBe(0);
       expect(step2.stdout).toContain('Selected color: Blue');
     });
+
+    it('supports multi-step readline with process.stdin and prompt()', () => {
+      const rlCode = `
+const readline = require('readline');
+const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+rl.question('Passenger: ', (name) => {
+  rl.question('Seats: ', (seats) => {
+    console.log(\`JS Booked \${seats} seat(s) for \${name}\`);
+    rl.close();
+  });
+});
+`;
+      const s1 = executeClientSideCode('javascript', rlCode);
+      expect(s1.requiresStdin?.prompt).toBe('Passenger: ');
+
+      const s2 = executeClientSideCode('javascript', rlCode, ['Bob']);
+      expect(s2.requiresStdin?.prompt).toBe('Seats: ');
+
+      const s3 = executeClientSideCode('javascript', rlCode, ['Bob', '3']);
+      expect(s3.exitCode).toBe(0);
+      expect(s3.stdout).toContain('JS Booked 3 seat(s) for Bob');
+
+      const promptCode = `
+const name = prompt("Passenger: ");
+console.log("JS_PROMPT_OK: " + name);
+`;
+      const p1 = executeClientSideCode('javascript', promptCode);
+      expect(p1.requiresStdin?.prompt).toBe('Passenger: ');
+      expect(p1.stdout).not.toContain('JS_PROMPT_OK');
+
+      const p2 = executeClientSideCode('javascript', promptCode, ['Bob']);
+      expect(p2.exitCode).toBe(0);
+      expect(p2.stdout).toContain('JS_PROMPT_OK: Bob');
+    });
   });
 });

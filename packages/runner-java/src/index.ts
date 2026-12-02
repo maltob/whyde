@@ -5,7 +5,7 @@ import {
   RuntimeProbeResult,
   LanguageId,
 } from '@ide/execution-contracts';
-import { compileAndRunJava } from './compiler.js';
+import { compileAndRunJava, JavaCompileAndRunOptions, JavaRunResult } from './compiler.js';
 
 export * from './compiler.js';
 
@@ -229,4 +229,79 @@ export class JavaRuntimeProvider implements RuntimeProvider {
     }
     this.currentRunId = null;
   }
+}
+
+let sharedJavaWorker: Worker | null = null;
+
+export function terminateJavaWorker(): void {
+  if (sharedJavaWorker) {
+    try {
+      sharedJavaWorker.terminate();
+    } catch {}
+    sharedJavaWorker = null;
+  }
+}
+
+export function compileAndRunJavaInWorker(
+  project: import('@ide/project-model').Project,
+  options: JavaCompileAndRunOptions = {}
+): Promise<JavaRunResult> {
+  if (typeof Worker === 'undefined') {
+    return compileAndRunJava(project, options);
+  }
+
+  if (!sharedJavaWorker) {
+    sharedJavaWorker = new Worker(new URL('./worker.js', import.meta.url), {
+      type: 'module',
+    });
+  }
+
+  const worker = sharedJavaWorker;
+
+  return new Promise<JavaRunResult>((resolve) => {
+    let settled = false;
+    const cleanup = () => {
+      worker.onmessage = null;
+      worker.onerror = null;
+    };
+
+    worker.onmessage = (event: MessageEvent<any>) => {
+      if (settled) return;
+      const msg = event.data;
+      if (msg.type === 'stdout') {
+        options.onStdout?.(msg.text);
+      } else if (msg.type === 'stderr') {
+        options.onStderr?.(msg.text);
+      } else if (msg.type === 'plot') {
+        options.onPlot?.(msg.dataUrl);
+      } else if (msg.type === 'stdin-request' || msg.type === 'diagnostic') {
+        options.onEvent?.(msg);
+      } else if (msg.type === 'result') {
+        settled = true;
+        cleanup();
+        resolve(msg.res as JavaRunResult);
+      }
+    };
+
+    worker.onerror = (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      terminateJavaWorker();
+      const errMsg = `[Java Worker Error] ${err?.message || 'Worker crashed'}\n`;
+      options.onStderr?.(errMsg);
+      resolve({
+        stdout: '',
+        stderr: errMsg,
+        exitCode: 1,
+        durationMs: 0,
+      });
+    };
+
+    worker.postMessage({
+      type: 'run-java',
+      project,
+      stdin: options.stdin,
+    });
+  });
 }

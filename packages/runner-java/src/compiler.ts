@@ -479,6 +479,50 @@ const createJavaRandom = (seed?: number) => ({
   nextLong: () => Math.floor(Math.random() * Number.MAX_SAFE_INTEGER),
 });
 
+class JavaHashMap<K = any, V = any> {
+  private map = new Map<K, V>();
+  put(key: K, value: V): V | undefined {
+    const prev = this.map.get(key);
+    this.map.set(key, value);
+    return prev;
+  }
+  get(key: K): V | null {
+    return this.map.has(key) ? (this.map.get(key) as V) : null;
+  }
+  getOrDefault(key: K, defaultValue: V): V {
+    return this.map.has(key) ? (this.map.get(key) as V) : defaultValue;
+  }
+  containsKey(key: K): boolean {
+    return this.map.has(key);
+  }
+  containsValue(value: V): boolean {
+    for (const v of this.map.values()) {
+      if (v === value) return true;
+    }
+    return false;
+  }
+  remove(key: K): V | null {
+    const prev = this.map.has(key) ? (this.map.get(key) as V) : null;
+    this.map.delete(key);
+    return prev;
+  }
+  size(): number {
+    return this.map.size;
+  }
+  isEmpty(): boolean {
+    return this.map.size === 0;
+  }
+  keySet(): K[] {
+    return Array.from(this.map.keys());
+  }
+  values(): V[] {
+    return Array.from(this.map.values());
+  }
+  clear(): void {
+    this.map.clear();
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Java AWT & 2D Graphics Canvas Emulation
 // ---------------------------------------------------------------------------
@@ -586,12 +630,15 @@ class JavaGraphics {
       this.canvas.width = width;
       this.canvas.height = height;
       this.ctx = this.canvas.getContext('2d');
-      if (this.ctx) {
-        this.ctx.fillStyle = '#ffffff';
-        this.ctx.fillRect(0, 0, width, height);
-        this.ctx.fillStyle = '#000000';
-        this.ctx.strokeStyle = '#000000';
-      }
+    } else if (typeof OffscreenCanvas !== 'undefined') {
+      this.canvas = new OffscreenCanvas(width, height);
+      this.ctx = this.canvas.getContext('2d');
+    }
+    if (this.ctx) {
+      this.ctx.fillStyle = '#ffffff';
+      this.ctx.fillRect(0, 0, width, height);
+      this.ctx.fillStyle = '#000000';
+      this.ctx.strokeStyle = '#000000';
     }
   }
 
@@ -684,16 +731,29 @@ class JavaGraphics {
   }
 
   flush(): void {
-    if (this.canvas && this.onFlush) {
-      try {
-        const dataUrl = this.canvas.toDataURL('image/png');
-        this.onFlush(dataUrl);
-      } catch {}
-    }
+    if (!this.canvas || !this.onFlush) return;
+    const emit = this.onFlush;
+    try {
+      if (typeof this.canvas.toDataURL === 'function') {
+        emit(this.canvas.toDataURL('image/png'));
+      } else if (typeof this.canvas.convertToBlob === 'function') {
+        this.canvas.convertToBlob({ type: 'image/png' }).then((blob: Blob) => {
+          if (typeof FileReader !== 'undefined') {
+            const reader = new FileReader();
+            reader.onloadend = () => {
+              if (typeof reader.result === 'string') emit(reader.result);
+            };
+            reader.readAsDataURL(blob);
+          }
+        }).catch(() => {});
+      }
+    } catch {}
   }
 
   toDataURL(): string {
-    return this.canvas ? this.canvas.toDataURL('image/png') : '';
+    return this.canvas && typeof this.canvas.toDataURL === 'function'
+      ? this.canvas.toDataURL('image/png')
+      : '';
   }
 }
 
@@ -944,6 +1004,16 @@ function evalJavaExpr(
   // Convert new ArrayList(...) -> []
   if (/^new\s+(?:ArrayList|List)(?:<[^>]*>)?\s*\(\s*\)$/i.test(clean)) {
     return [];
+  }
+
+  // Convert new HashMap(...) -> JavaHashMap
+  if (/^new\s+(?:java\.util\.)?(?:HashMap|Map|TreeMap|LinkedHashMap)(?:<[^>]*>)?\s*\(\s*\)$/i.test(clean)) {
+    return new JavaHashMap();
+  }
+
+  // Convert new HashSet(...) -> Set
+  if (/^new\s+(?:java\.util\.)?(?:HashSet|Set|TreeSet|LinkedHashSet)(?:<[^>]*>)?\s*\(\s*\)$/i.test(clean)) {
+    return new Set();
   }
 
   // Convert .length() to .length for strings & arrays only if not an object with a length() method
@@ -1631,11 +1701,26 @@ export async function compileAndRunJava(
         'let $1 = '
       );
 
+      // Convert Java collection instantiations inside class methods/constructors
+      jsClassBody = jsClassBody.replace(
+        /new\s+(?:java\.util\.)?(?:ArrayList|LinkedList|List)(?:<[^>]*>)?\s*\(\s*\)/g,
+        '[]'
+      );
+      jsClassBody = jsClassBody.replace(
+        /new\s+(?:java\.util\.)?(?:HashMap|LinkedHashMap|TreeMap|Map)(?:<[^>]*>)?\s*\(\s*\)/g,
+        '({})'
+      );
+      jsClassBody = jsClassBody.replace(
+        /new\s+(?:java\.util\.)?(?:HashSet|LinkedHashSet|TreeSet|Set)(?:<[^>]*>)?\s*\(\s*\)/g,
+        'new Set()'
+      );
+
       // Convert .length() to .length for strings/arrays
       jsClassBody = jsClassBody.replace(/\.length\(\)/g, '.length');
 
-      // Build class factory
-      const extendsClause = baseName && customClasses[baseName] ? `extends __customClasses.${baseName}` : '';
+      // Build class factory passing all known customClasses/records into closure scope
+      const knownClassNames = Object.keys(customClasses);
+      const extendsClause = baseName && customClasses[baseName] ? `extends ${baseName}` : '';
       const classScript = `
         return class ${clsName} ${extendsClause} {
           ${jsClassBody}
@@ -1643,8 +1728,8 @@ export async function compileAndRunJava(
       `;
 
       try {
-        const factory = new Function('__customClasses', classScript);
-        customClasses[clsName] = factory(customClasses);
+        const factory = new Function(...knownClassNames, classScript);
+        customClasses[clsName] = factory(...knownClassNames.map((n) => customClasses[n]));
       } catch (err) {
         // If compilation fails, continue gracefully
       }
@@ -1767,7 +1852,7 @@ export async function compileAndRunJava(
 
     // Scanner input reads: Boolean b= scanner.nextBoolean(); String name = scanner.nextLine(); int age = scanner.nextInt(); etc.
     const scannerCallMatch = rawLine.match(
-      /(?:(?:[A-Za-z0-9_<>[\]]+\s+)?([A-Za-z0-9_]+)\s*=\s*)?([A-Za-z0-9_]+)\.(next[A-Za-z]*)\s*\(\)\s*;?/
+      /^(?:(?:[A-Za-z0-9_<>[\]]+\s+)?([A-Za-z0-9_]+)\s*=\s*)?([A-Za-z0-9_]+)\.(next[A-Za-z]*)\s*\(\)\s*;?$/
     );
     if (scannerCallMatch && !rawLine.startsWith('System.out')) {
       const varName = scannerCallMatch[1];
@@ -1822,6 +1907,57 @@ export async function compileAndRunJava(
       }
       scope['input'] = parsedVal;
       return;
+    }
+
+    // Inline Scanner calls inside larger expressions (e.g., int seats = Integer.parseInt(sc.nextLine());)
+    if (!rawLine.startsWith('System.out')) {
+      const inlineScannerRegex = /\b([A-Za-z0-9_]+)\.(next(?:Line|Int|Double|Float|Long|Short|Byte|Boolean)?)\s*\(\)/;
+      let inlineMatch = rawLine.match(inlineScannerRegex);
+      while (inlineMatch) {
+        const fullCall = inlineMatch[0];
+        const scannerInstName = inlineMatch[1];
+        const method = inlineMatch[2];
+
+        let parsedVal: any;
+        if (scope[scannerInstName] && typeof scope[scannerInstName][method] === 'function') {
+          parsedVal = scope[scannerInstName][method]();
+        } else {
+          const rawVal =
+            method === 'nextLine'
+              ? await getNextLine('Enter input: ')
+              : await getNextToken('Enter input: ');
+
+          if (rawVal === null) {
+            const requestId = `java-stdin-${Date.now()}`;
+            options.onEvent?.({
+              type: 'stdin-request',
+              requestId,
+              prompt: 'Enter input: ',
+            });
+            return {
+              requiresStdin: {
+                requestId,
+                prompt: 'Enter input: ',
+              },
+            };
+          }
+
+          parsedVal = rawVal;
+          if (method === 'nextBoolean') {
+            const lower = rawVal.trim().toLowerCase();
+            parsedVal = lower === 'true' || lower === '1' || lower === 't';
+          } else if (method === 'nextInt' || method === 'nextLong' || method === 'nextShort' || method === 'nextByte') {
+            const num = parseInt(rawVal.trim(), 10);
+            parsedVal = isNaN(num) ? 0 : num;
+          } else if (method === 'nextDouble' || method === 'nextFloat') {
+            const num = parseFloat(rawVal.trim());
+            parsedVal = isNaN(num) ? 0.0 : num;
+          }
+        }
+
+        rawLine = rawLine.replace(fullCall, JSON.stringify(parsedVal));
+        inlineMatch = rawLine.match(inlineScannerRegex);
+      }
     }
 
     // Helper invocations: Helper.greet()
@@ -1955,12 +2091,22 @@ export async function compileAndRunJava(
       }
     }
 
-    // General variable assignment: int x = 42; Boolean b = true; var msg = "Hello"; x = 99;
-    const assignMatch = rawLine.match(/(?:(?:[A-Za-z0-9_<>[\]]+)\s+)?([A-Za-z0-9_]+)\s*=\s*([^;]+);/);
+    // General variable assignment: int x = 42; Boolean b = true; HashMap<String, Integer> m = new HashMap<>(); x = 99;
+    const assignMatch = rawLine.match(/^(?:([A-Za-z0-9_]+(?:\s*<[^>]*>)?(?:\[\])*)\s+)?([A-Za-z0-9_]+)\s*=\s*([^;]+);?$/);
     if (assignMatch) {
-      const varName = assignMatch[1];
-      const valExpr = assignMatch[2].trim();
-      scope[varName] = evalJavaExpr(valExpr, scope, helperClasses);
+      const declType = assignMatch[1]?.trim();
+      const varName = assignMatch[2];
+      const valExpr = assignMatch[3].trim();
+      const evaluated = evalJavaExpr(valExpr, scope, helperClasses);
+      if (
+        (declType === 'int' || declType === 'long' || declType === 'short' || declType === 'byte') &&
+        typeof evaluated === 'number' &&
+        !Number.isFinite(evaluated) &&
+        /[/%]/.test(valExpr)
+      ) {
+        throw new Error('ArithmeticException: / by zero');
+      }
+      scope[varName] = evaluated;
       return;
     }
   };

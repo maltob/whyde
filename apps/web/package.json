@@ -10,6 +10,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@ide/assignments": "workspace:*",
     "@ide/execution-contracts": "workspace:*",
     "@ide/integration-contracts": "workspace:*",
     "@ide/project-model": "workspace:*",

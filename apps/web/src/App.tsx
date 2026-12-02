@@ -7,6 +7,7 @@ import { FileTree } from './FileTree.js';
 import { Editor } from './Editor.js';
 import { XtermTerminal } from './XtermTerminal.js';
 import { ShareModal } from './ShareModal.js';
+import { AssignmentPanel } from './AssignmentPanel.js';
 import { useRunner } from './useRunner.js';
 import { STARTER_PROJECTS, BLANK_PROJECTS } from './templates.js';
 import { parseUrlHash, setUrlHash } from './hashParams.js';
@@ -48,6 +49,8 @@ export const App: React.FC = () => {
   const [notice, setNotice] = useState<string | null>(null);
   const [shareModalOpen, setShareModalOpen] = useState<boolean>(false);
   const [shareRawSnapshotHash, setShareRawSnapshotHash] = useState<string>('');
+  const [showAssignments, setShowAssignments] = useState<boolean>(false);
+  const [explorerOpen, setExplorerOpen] = useState<boolean>(true);
 
   const isDraggingSplitterRef = useRef<boolean>(false);
   const autoSaveRef = useRef<AutoSaveManager | null>(null);
@@ -150,6 +153,24 @@ export const App: React.FC = () => {
 
       if (initialHash.lang || initialHash.blank) {
         const lang = initialHash.lang || 'python';
+        if (!initialHash.blank) {
+          const existingForLang = list.find((item) => item.language === lang);
+          if (existingForLang) {
+            const existing = await repo.get(existingForLang.id);
+            if (existing) {
+              const targetFile =
+                initialHash.file && existing.files.some((f) => f.path === initialHash.file)
+                  ? initialHash.file
+                  : existing.entrypoint;
+              setProject(existing);
+              setActiveFilePath(targetFile);
+              setOpenTabs([targetFile]);
+              const rev = await repo.getRevision(existing.id);
+              if (rev) autoSave.setInitialRevision(rev);
+              return;
+            }
+          }
+        }
         const hashProj = initialHash.blank ? BLANK_PROJECTS[lang]() : STARTER_PROJECTS[lang]();
         const initialFile = initialHash.file || hashProj.entrypoint;
         setProject(hashProj);
@@ -466,23 +487,29 @@ export const App: React.FC = () => {
         onDownloadActiveFile={handleDownloadActiveFile}
         onExportProjectJson={handleExportProjectJson}
         onShare={handleShareClick}
+        showAssignments={showAssignments}
+        onToggleAssignments={() => setShowAssignments((p) => !p)}
+        explorerOpen={explorerOpen}
+        onToggleExplorer={() => setExplorerOpen((p) => !p)}
       />
       <div style={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
-        <FileTree
-          files={project.files}
-          activeFile={activeFile.path}
-          onSelectFile={(path) => {
-            handleSelectFile(path);
-            setActiveCenterTab('editor');
-            setIsTerminalMaximized(false);
-          }}
-          onAddFile={handleAddFile}
-          onDeleteFile={handleDeleteFile}
-          onRenameFile={handleRenameFile}
-          onMoveFile={handleMoveFile}
-          onDuplicateFile={handleDuplicateFile}
-          onUploadFiles={handleUploadFiles}
-        />
+        {explorerOpen && (
+          <FileTree
+            files={project.files}
+            activeFile={activeFile.path}
+            onSelectFile={(path) => {
+              handleSelectFile(path);
+              setActiveCenterTab('editor');
+              setIsTerminalMaximized(false);
+            }}
+            onAddFile={handleAddFile}
+            onDeleteFile={handleDeleteFile}
+            onRenameFile={handleRenameFile}
+            onMoveFile={handleMoveFile}
+            onDuplicateFile={handleDuplicateFile}
+            onUploadFiles={handleUploadFiles}
+          />
+        )}
         <div style={{ display: 'flex', flexDirection: 'column', flex: 1, overflow: 'hidden' }}>
           {/* Main Workspace Top Tabs (Open Files / Terminal) */}
           <div
@@ -641,6 +668,9 @@ export const App: React.FC = () => {
             />
           </div>
         </div>
+        {showAssignments && (
+          <AssignmentPanel project={project} onClose={() => setShowAssignments(false)} />
+        )}
       </div>
 
       {notice && (

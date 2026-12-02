@@ -7,7 +7,7 @@ import 'prismjs/components/prism-python.js';
 import 'prismjs/components/prism-javascript.js';
 import 'prismjs/components/prism-json.js';
 import 'prismjs/themes/prism-tomorrow.css';
-import { AlignLeft, Check, Palette, Sparkles } from 'lucide-react';
+import { AlignLeft, Check, Palette, Sparkles, Search, X } from 'lucide-react';
 import { formatCode } from './formatter.js';
 import { getSuggestions, SuggestionItem } from './codeSuggest.js';
 
@@ -76,6 +76,19 @@ export const Editor: React.FC<EditorProps> = ({
   const [selectedIndex, setSelectedIndex] = useState<number>(0);
   const [suggestionRange, setSuggestionRange] = useState<{ start: number; end: number } | null>(null);
   const [dropdownPos, setDropdownPos] = useState<{ top: number; left: number } | null>(null);
+
+  // Active-line highlight & Find/Replace state
+  const [activeLine, setActiveLine] = useState<number>(0);
+  const [scrollTop, setScrollTop] = useState<number>(0);
+  const [findOpen, setFindOpen] = useState<boolean>(false);
+  const [findQuery, setFindQuery] = useState<string>('');
+  const [replaceQuery, setReplaceQuery] = useState<string>('');
+  const findInputRef = useRef<HTMLInputElement>(null);
+
+  const updateActiveLineFromCursor = (text: string, cursor: number) => {
+    const lineIdx = text.slice(0, cursor).split('\n').length - 1;
+    setActiveLine(lineIdx);
+  };
 
   useEffect(() => {
     setInternalSyntaxColoring(syntaxColoring);
@@ -157,6 +170,9 @@ export const Editor: React.FC<EditorProps> = ({
   const lang = getLanguage(filePath);
 
   const handleScroll = () => {
+    if (textareaRef.current) {
+      setScrollTop(textareaRef.current.scrollTop);
+    }
     if (textareaRef.current && preRef.current) {
       preRef.current.scrollTop = textareaRef.current.scrollTop;
       preRef.current.scrollLeft = textareaRef.current.scrollLeft;
@@ -173,7 +189,60 @@ export const Editor: React.FC<EditorProps> = ({
     setTimeout(() => setFormattedFeedback(false), 1500);
   };
 
+  const findNext = (backward = false) => {
+    if (!findQuery || !textareaRef.current) return;
+    const ta = textareaRef.current;
+    const lowerContent = content.toLowerCase();
+    const lowerQuery = findQuery.toLowerCase();
+    let idx = -1;
+    if (backward) {
+      const searchFrom = Math.max(0, ta.selectionStart - 1);
+      idx = lowerContent.lastIndexOf(lowerQuery, searchFrom);
+      if (idx === -1) idx = lowerContent.lastIndexOf(lowerQuery);
+    } else {
+      idx = lowerContent.indexOf(lowerQuery, ta.selectionEnd);
+      if (idx === -1) idx = lowerContent.indexOf(lowerQuery, 0);
+    }
+    if (idx !== -1) {
+      ta.focus();
+      ta.setSelectionRange(idx, idx + findQuery.length);
+      updateActiveLineFromCursor(content, idx);
+    }
+  };
+
+  const replaceCurrent = () => {
+    if (!findQuery || !textareaRef.current) return;
+    const ta = textareaRef.current;
+    const selected = content.slice(ta.selectionStart, ta.selectionEnd);
+    if (selected.toLowerCase() === findQuery.toLowerCase()) {
+      const start = ta.selectionStart;
+      const updated = content.slice(0, start) + replaceQuery + content.slice(ta.selectionEnd);
+      onChange(updated);
+      requestAnimationFrame(() => {
+        ta.focus();
+        ta.setSelectionRange(start, start + replaceQuery.length);
+      });
+    } else {
+      findNext(false);
+    }
+  };
+
+  const replaceAll = () => {
+    if (!findQuery) return;
+    const escaped = findQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const updated = content.replace(new RegExp(escaped, 'gi'), replaceQuery);
+    onChange(updated);
+  };
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    // Find & Replace shortcut: Ctrl+F / Cmd+F
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+      e.preventDefault();
+      setFindOpen(true);
+      requestAnimationFrame(() => findInputRef.current?.focus());
+      return;
+    }
+
     // Run shortcut: Ctrl+Enter / Cmd+Enter
     if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
       e.preventDefault();
@@ -306,6 +375,54 @@ export const Editor: React.FC<EditorProps> = ({
           target.selectionEnd = newEnd;
         });
       }
+      return;
+    }
+
+    // Auto-close brackets and quotes: (, [, {, ", '
+    const pairs: Record<string, string> = { '(': ')', '[': ']', '{': '}', '"': '"', "'": "'" };
+    const closingChars = new Set([')', ']', '}', '"', "'"]);
+    const ta = e.currentTarget;
+    const selStart = ta.selectionStart;
+    const selEnd = ta.selectionEnd;
+
+    if (e.key === 'Backspace' && selStart === selEnd && selStart > 0) {
+      const prevChar = content[selStart - 1];
+      const nextChar = content[selStart];
+      if (pairs[prevChar] && pairs[prevChar] === nextChar) {
+        e.preventDefault();
+        const updated = content.slice(0, selStart - 1) + content.slice(selStart + 1);
+        onChange(updated);
+        requestAnimationFrame(() => {
+          ta.selectionStart = ta.selectionEnd = selStart - 1;
+        });
+        return;
+      }
+    }
+
+    if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (closingChars.has(e.key) && selStart === selEnd && content[selStart] === e.key) {
+        e.preventDefault();
+        requestAnimationFrame(() => {
+          ta.selectionStart = ta.selectionEnd = selStart + 1;
+        });
+        return;
+      }
+      if (pairs[e.key]) {
+        e.preventDefault();
+        const close = pairs[e.key];
+        const selectedText = content.slice(selStart, selEnd);
+        const updated = content.slice(0, selStart) + e.key + selectedText + close + content.slice(selEnd);
+        onChange(updated);
+        requestAnimationFrame(() => {
+          if (selectedText.length > 0) {
+            ta.selectionStart = selStart + 1;
+            ta.selectionEnd = selEnd + 1;
+          } else {
+            ta.selectionStart = ta.selectionEnd = selStart + 1;
+          }
+        });
+        return;
+      }
     }
   };
 
@@ -396,6 +513,29 @@ export const Editor: React.FC<EditorProps> = ({
           )}
 
           <button
+            title="Find & Replace (Ctrl+F)"
+            onClick={() => {
+              setFindOpen((p) => !p);
+              requestAnimationFrame(() => findInputRef.current?.focus());
+            }}
+            style={{
+              background: findOpen ? '#1e293b' : 'transparent',
+              border: '1px solid #334155',
+              color: findOpen ? '#38bdf8' : '#94a3b8',
+              cursor: 'pointer',
+              padding: '4px 8px',
+              borderRadius: '4px',
+              fontSize: '0.75rem',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '4px',
+            }}
+          >
+            <Search size={13} />
+            <span>Find</span>
+          </button>
+
+          <button
             title="Format Code"
             onClick={handleFormat}
             style={{
@@ -416,6 +556,110 @@ export const Editor: React.FC<EditorProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Find & Replace Bar */}
+      {findOpen && (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: '8px',
+            padding: '6px 12px',
+            backgroundColor: '#0f172a',
+            borderBottom: '1px solid #334155',
+            fontSize: '0.78rem',
+            flexWrap: 'wrap',
+          }}
+        >
+          <input
+            ref={findInputRef}
+            type="text"
+            placeholder="Find..."
+            value={findQuery}
+            onChange={(e) => setFindQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                findNext(e.shiftKey);
+              } else if (e.key === 'Escape') {
+                setFindOpen(false);
+                textareaRef.current?.focus();
+              }
+            }}
+            style={{
+              backgroundColor: '#1e293b',
+              border: '1px solid #475569',
+              borderRadius: '4px',
+              color: '#f8fafc',
+              padding: '3px 8px',
+              fontSize: '0.78rem',
+              outline: 'none',
+              width: '160px',
+            }}
+          />
+          <input
+            type="text"
+            placeholder="Replace..."
+            value={replaceQuery}
+            onChange={(e) => setReplaceQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                setFindOpen(false);
+                textareaRef.current?.focus();
+              }
+            }}
+            style={{
+              backgroundColor: '#1e293b',
+              border: '1px solid #475569',
+              borderRadius: '4px',
+              color: '#f8fafc',
+              padding: '3px 8px',
+              fontSize: '0.78rem',
+              outline: 'none',
+              width: '160px',
+            }}
+          />
+          <button
+            type="button"
+            onClick={() => findNext(true)}
+            style={{ backgroundColor: '#1e293b', border: '1px solid #334155', color: '#cbd5e1', borderRadius: '4px', padding: '3px 8px', cursor: 'pointer', fontSize: '0.75rem' }}
+          >
+            Prev
+          </button>
+          <button
+            type="button"
+            onClick={() => findNext(false)}
+            style={{ backgroundColor: '#1e293b', border: '1px solid #334155', color: '#cbd5e1', borderRadius: '4px', padding: '3px 8px', cursor: 'pointer', fontSize: '0.75rem' }}
+          >
+            Next
+          </button>
+          <button
+            type="button"
+            onClick={replaceCurrent}
+            style={{ backgroundColor: '#1e293b', border: '1px solid #334155', color: '#cbd5e1', borderRadius: '4px', padding: '3px 8px', cursor: 'pointer', fontSize: '0.75rem' }}
+          >
+            Replace
+          </button>
+          <button
+            type="button"
+            onClick={replaceAll}
+            style={{ backgroundColor: '#1e293b', border: '1px solid #334155', color: '#cbd5e1', borderRadius: '4px', padding: '3px 8px', cursor: 'pointer', fontSize: '0.75rem' }}
+          >
+            All
+          </button>
+          <button
+            type="button"
+            aria-label="Close Find"
+            onClick={() => {
+              setFindOpen(false);
+              textareaRef.current?.focus();
+            }}
+            style={{ background: 'none', border: 'none', color: '#94a3b8', cursor: 'pointer', padding: '2px', marginLeft: 'auto' }}
+          >
+            <X size={14} />
+          </button>
+        </div>
+      )}
 
       {/* Editor Container with Line Numbers & Overlay Highlighting */}
       <div
@@ -454,6 +698,20 @@ export const Editor: React.FC<EditorProps> = ({
 
         {/* Code Area */}
         <div style={{ position: 'relative', flex: 1, overflow: 'hidden' }}>
+          {/* Active Line Highlight */}
+          <div
+            aria-hidden="true"
+            style={{
+              position: 'absolute',
+              top: `${16 + activeLine * 22.4 - scrollTop}px`,
+              left: 0,
+              right: 0,
+              height: '22.4px',
+              backgroundColor: 'rgba(56, 189, 248, 0.06)',
+              pointerEvents: 'none',
+            }}
+          />
+
           {/* Syntax Highlighting Underlay */}
           {activeColoring && lang !== 'plaintext' && (
             <pre
@@ -490,11 +748,17 @@ export const Editor: React.FC<EditorProps> = ({
             onChange={(e) => {
               onChange(e.target.value);
               const cursor = e.target.selectionStart;
+              updateActiveLineFromCursor(e.target.value, cursor);
               updateSuggestions(e.target.value, cursor);
             }}
             onKeyDown={handleKeyDown}
+            onKeyUp={(e) => {
+              const cursor = (e.target as HTMLTextAreaElement).selectionStart;
+              updateActiveLineFromCursor(content, cursor);
+            }}
             onClick={(e) => {
               const cursor = (e.target as HTMLTextAreaElement).selectionStart;
+              updateActiveLineFromCursor(content, cursor);
               updateSuggestions(content, cursor);
             }}
             onScroll={handleScroll}

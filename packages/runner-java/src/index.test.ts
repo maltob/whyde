@@ -703,4 +703,79 @@ public class Main {
     expect(res.stdout).toContain('StdDraw rendered successfully!');
     // In Node test environment document is undefined, but StdDraw.show() completes gracefully
   });
+
+  it('supports inline Scanner calls like Integer.parseInt(sc.nextLine()) and throws ArithmeticException on 1 / 0', async () => {
+    const scannerCode = `
+package demo;
+import java.util.Scanner;
+public final class Main {
+    public static void main(String[] args) {
+        Scanner sc = new Scanner(System.in);
+        System.out.print("Passenger: ");
+        String name = sc.nextLine();
+        System.out.print("Seats: ");
+        int seats = Integer.parseInt(sc.nextLine());
+        System.out.println("Java Booked " + seats + " seat(s) for " + name);
+    }
+}
+`;
+    const project: Project = {
+      schemaVersion: 1,
+      id: 'java-scanner-inline',
+      name: 'Java Scanner Inline',
+      language: 'java',
+      entrypoint: 'src/demo/Main.java',
+      files: [{ path: 'src/demo/Main.java', encoding: 'utf-8', content: scannerCode }],
+      toolchain: { runtimeId: 'java-oss', requestedVersion: '11.0.22' },
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+
+    const res = await compileAndRunJava(project, { stdin: 'Charlie\n4' });
+    expect(res.exitCode).toBe(0);
+    expect(res.stdout).toContain('Java Booked 4 seat(s) for Charlie');
+
+    const divZeroProject: Project = {
+      ...project,
+      id: 'java-div-zero',
+      files: [
+        {
+          path: 'src/demo/Main.java',
+          encoding: 'utf-8',
+          content: 'package demo; public final class Main { public static void main(String[] args) { int x = 1 / 0; } }',
+        },
+      ],
+    };
+    const divRes = await compileAndRunJava(divZeroProject);
+    expect(divRes.exitCode).toBe(1);
+    expect(divRes.stderr).toContain('ArithmeticException');
+  });
+
+  it('supports HashMap<String, Integer> put/get/containsKey', async () => {
+    const mapCode = `
+package demo;
+import java.util.HashMap;
+public final class Main {
+    public static void main(String[] args) {
+        HashMap<String, Integer> seats = new HashMap<>();
+        seats.put("WY101", 42);
+        System.out.println("JAVA_MAP_OK: " + seats.get("WY101") + " has=" + seats.containsKey("WY101"));
+    }
+}
+`;
+    const project: Project = {
+      schemaVersion: 1,
+      id: 'java-hashmap-test',
+      name: 'Java HashMap Test',
+      language: 'java',
+      entrypoint: 'src/demo/Main.java',
+      files: [{ path: 'src/demo/Main.java', encoding: 'utf-8', content: mapCode }],
+      toolchain: { runtimeId: 'java-oss', requestedVersion: '11.0.22' },
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    const res = await compileAndRunJava(project);
+    expect(res.exitCode).toBe(0);
+    expect(res.stdout).toContain('JAVA_MAP_OK: 42 has=true');
+  });
 });

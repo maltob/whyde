@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Project } from '@ide/project-model';
 
 interface ShareModalProps {
@@ -25,6 +25,15 @@ export const ShareModal: React.FC<ShareModalProps> = ({
   const [suggest, setSuggest] = useState(initialSuggest);
   const [selectedFile, setSelectedFile] = useState(initialFile);
   const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    if (isOpen) {
+      setSelectedFile(initialFile);
+      setHighlight(initialHighlight);
+      setSuggest(initialSuggest);
+      setCopied(false);
+    }
+  }, [isOpen, initialFile, initialHighlight, initialSuggest]);
 
   if (!isOpen) return null;
 

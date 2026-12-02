@@ -3,7 +3,7 @@ import { Project, ProjectFile } from '@ide/project-model';
 import { executeClientSideCode, executeJavaScriptInWorker, terminateJsWorker } from './clientExecutor.js';
 import { executePythonInWorker, terminatePythonWorker, PythonWorkerRunHandle } from '@ide/runner-python';
 import { compileAndRunCppInWorker, terminateCppWorker } from '@ide/runner-cpp';
-import { compileAndRunJava } from '@ide/runner-java';
+import { compileAndRunJavaInWorker, terminateJavaWorker } from '@ide/runner-java';
 import { yieldToMainThread } from './yieldHelper.js';
 
 export type LogEntry = { type: 'stdout' | 'stderr' | 'info'; text: string };
@@ -14,7 +14,8 @@ export function useRunner(project: Project, activeFile: ProjectFile) {
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [plots, setPlots] = useState<string[]>([]);
   const [pendingStdin, setPendingStdin] = useState<{ requestId: string; prompt?: string } | null>(null);
-  const [suppliedInputs, setSuppliedInputs] = useState<string[]>([]);
+  const [, setSuppliedInputs] = useState<string[]>([]);
+  const suppliedInputsRef = useRef<string[]>([]);
 
   const lastOutputLengthRef = useRef<number>(0);
   const compiledWasmRef = useRef<Uint8Array | null>(null);
@@ -53,9 +54,11 @@ export function useRunner(project: Project, activeFile: ProjectFile) {
     terminatePythonWorker();
     terminateCppWorker();
     terminateJsWorker();
+    terminateJavaWorker();
     setLogs([]);
     setPlots([]);
     setPendingStdin(null);
+    suppliedInputsRef.current = [];
     setSuppliedInputs([]);
     setIsRunning(false);
     setExecutionPhase('idle');
@@ -69,6 +72,7 @@ export function useRunner(project: Project, activeFile: ProjectFile) {
     setIsRunning(true);
     setExecutionPhase(project.language === 'cpp' ? 'compiling' : 'running');
     setPendingStdin(null);
+    suppliedInputsRef.current = [];
     setSuppliedInputs([]);
     lastOutputLengthRef.current = 0;
     appendLog({ type: 'info', text: `[Browser IDE] Compiling and running ${project.language} (${entryFile.path})...\n` });
@@ -167,7 +171,7 @@ export function useRunner(project: Project, activeFile: ProjectFile) {
     }
 
     if (project.language === 'java') {
-      compileAndRunJava(project, {
+      compileAndRunJavaInWorker(project, {
         stdin: undefined,
         onStdout: (text) => {
           if (activeRunIdRef.current !== runId) return;
@@ -251,11 +255,12 @@ export function useRunner(project: Project, activeFile: ProjectFile) {
 
   const handleSupplyStdin = (requestId: string, input: string) => {
     const runId = activeRunIdRef.current;
-    const nextInputs = [...suppliedInputs, input];
+    const nextInputs = [...suppliedInputsRef.current, input];
+    suppliedInputsRef.current = nextInputs;
     setSuppliedInputs(nextInputs);
+    setPendingStdin(null);
 
     if (project.language === 'python' && pythonRunHandleRef.current) {
-      setPendingStdin(null);
       appendLog({ type: 'stdout', text: input + '\n' });
       pythonRunHandleRef.current.supplyInput(requestId, input);
       return;
@@ -309,7 +314,7 @@ export function useRunner(project: Project, activeFile: ProjectFile) {
 
     if (project.language === 'java') {
       let runOutput = '';
-      compileAndRunJava(project, {
+      compileAndRunJavaInWorker(project, {
         stdin: nextInputs.join('\n'),
         onStdout: (text) => {
           runOutput += text;
@@ -389,6 +394,7 @@ export function useRunner(project: Project, activeFile: ProjectFile) {
     terminatePythonWorker();
     terminateCppWorker();
     terminateJsWorker();
+    terminateJavaWorker();
     setIsRunning(false);
     setExecutionPhase('idle');
     setPendingStdin(null);

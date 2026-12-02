@@ -10,6 +10,9 @@ importers:
 
   apps/web:
     dependencies:
+      '@ide/assignments':
+        specifier: workspace:*
+        version: link:../../packages/assignments
       '@ide/execution-contracts':
         specifier: workspace:*
         version: link:../../packages/execution-contracts

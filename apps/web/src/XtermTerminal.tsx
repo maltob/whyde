@@ -111,7 +111,9 @@ export const XtermTerminal: React.FC<TerminalProps> = ({
         const submitted = lineBufferRef.current;
         lineBufferRef.current = '';
         if (pendingStdinRef.current) {
-          onSupplyStdinRef.current(pendingStdinRef.current.requestId, submitted);
+          const reqId = pendingStdinRef.current.requestId;
+          pendingStdinRef.current = null;
+          onSupplyStdinRef.current(reqId, submitted);
         }
       } else if (data === '\u007f' || data === '\b') {
         // Backspace: handle erase
@@ -169,16 +171,17 @@ export const XtermTerminal: React.FC<TerminalProps> = ({
     lastRenderedLogIndexRef.current = logs.length;
   }, [logs]);
 
-  // When pendingStdin changes, focus terminal
+  // When pendingStdin requestId changes, focus terminal and reset line buffer
+  const pendingStdinRequestId = pendingStdin?.requestId;
   useEffect(() => {
     const term = termRef.current;
     if (!term) return;
 
-    if (pendingStdin) {
+    if (pendingStdinRequestId) {
       term.focus();
       lineBufferRef.current = '';
     }
-  }, [pendingStdin]);
+  }, [pendingStdinRequestId]);
 
   const handleClear = () => {
     const term = termRef.current;

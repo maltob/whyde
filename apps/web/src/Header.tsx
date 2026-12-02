@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Play, Square, Save, HardDrive, Loader2, Share2, ChevronDown, Download, Edit2, Trash2 } from 'lucide-react';
+import { Play, Square, Save, HardDrive, Loader2, Share2, ChevronDown, Download, Edit2, Trash2, BookOpen, PanelLeft } from 'lucide-react';
 import { Project } from '@ide/project-model';
 
 export interface SavedProjectItem {
@@ -25,6 +25,10 @@ interface HeaderProps {
   onDownloadActiveFile?: () => void;
   onExportProjectJson?: () => void;
   onShare?: () => void;
+  showAssignments?: boolean;
+  onToggleAssignments?: () => void;
+  explorerOpen?: boolean;
+  onToggleExplorer?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -43,6 +47,10 @@ export const Header: React.FC<HeaderProps> = ({
   onDownloadActiveFile,
   onExportProjectJson,
   onShare,
+  showAssignments = false,
+  onToggleAssignments,
+  explorerOpen = true,
+  onToggleExplorer,
 }) => {
   const [menuOpen, setMenuOpen] = useState(false);
   const [isRenamingProject, setIsRenamingProject] = useState(false);
@@ -80,6 +88,26 @@ export const Header: React.FC<HeaderProps> = ({
       }}
     >
       <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
+        {onToggleExplorer && (
+          <button
+            type="button"
+            aria-label="Toggle File Explorer"
+            title={explorerOpen ? 'Hide File Explorer' : 'Show File Explorer'}
+            onClick={onToggleExplorer}
+            style={{
+              background: explorerOpen ? '#1e293b' : 'transparent',
+              border: '1px solid #334155',
+              color: explorerOpen ? '#38bdf8' : '#94a3b8',
+              borderRadius: '4px',
+              padding: '4px 6px',
+              cursor: 'pointer',
+              display: 'flex',
+              alignItems: 'center',
+            }}
+          >
+            <PanelLeft size={14} />
+          </button>
+        )}
         <span style={{ fontWeight: 700, fontSize: '1rem', color: '#38bdf8' }}>
           Browser IDE
         </span>
@@ -405,6 +433,32 @@ export const Header: React.FC<HeaderProps> = ({
               <option value="cpp-blank">C++ (Blank)</option>
             </optgroup>
           </select>
+        )}
+
+        {/* Lab / Tests Toggle */}
+        {onToggleAssignments && (
+          <button
+            type="button"
+            aria-label="Toggle Lab & Tests"
+            title="Open Lab & Test Runner"
+            onClick={onToggleAssignments}
+            style={{
+              backgroundColor: showAssignments ? '#0284c7' : '#1e293b',
+              color: showAssignments ? '#ffffff' : '#cbd5e1',
+              border: `1px solid ${showAssignments ? '#38bdf8' : '#475569'}`,
+              padding: '5px 10px',
+              borderRadius: '4px',
+              fontWeight: 600,
+              fontSize: '0.8rem',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '5px',
+              cursor: 'pointer',
+            }}
+          >
+            <BookOpen size={14} />
+            <span>Tests</span>
+          </button>
         )}
 
         {/* Share Button */}
