@@ -778,4 +778,43 @@ public final class Main {
     expect(res.exitCode).toBe(0);
     expect(res.stdout).toContain('JAVA_MAP_OK: 42 has=true');
   });
+
+  it('supports HashSet, Arrays.sort, and try/catch with e.getMessage()', async () => {
+    const trySetCode = `
+package demo;
+import java.util.Arrays;
+import java.util.HashSet;
+public final class Main {
+    public static void main(String[] args) {
+        int[] arr = {9, 3, 6};
+        Arrays.sort(arr);
+        HashSet<String> tags = new HashSet<>();
+        tags.add("java");
+        tags.add("java");
+        tags.add("wasm");
+        String caught = "none";
+        try {
+            int x = 1 / 0;
+        } catch (ArithmeticException e) {
+            caught = e.getMessage();
+        }
+        System.out.println("JAVA_TRY_OK: setSize=" + tags.size() + " has=" + tags.contains("wasm") + " caught=" + caught);
+    }
+}
+`;
+    const project: Project = {
+      schemaVersion: 1,
+      id: 'java-try-hashset-test',
+      name: 'Java Try HashSet Test',
+      language: 'java',
+      entrypoint: 'src/demo/Main.java',
+      files: [{ path: 'src/demo/Main.java', encoding: 'utf-8', content: trySetCode }],
+      toolchain: { runtimeId: 'java-oss', requestedVersion: '11.0.22' },
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    const res = await compileAndRunJava(project);
+    expect(res.exitCode).toBe(0);
+    expect(res.stdout).toContain('JAVA_TRY_OK: setSize=2 has=true caught=ArithmeticException: / by zero');
+  });
 });

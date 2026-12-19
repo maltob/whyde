@@ -450,9 +450,19 @@ function runJavaScript(
         exitCode: err.code,
       };
     }
+    const errName = err?.name || 'Error';
+    const errMsg = err?.message || String(err);
+    let lineSuffix = '';
+    if (typeof err?.stack === 'string') {
+      const m = err.stack.match(/<anonymous>:(\d+):(\d+)/);
+      if (m) {
+        const userLine = Math.max(1, parseInt(m[1], 10) - 2);
+        lineSuffix = ` (line ${userLine}, col ${m[2]})`;
+      }
+    }
     return {
       stdout,
-      stderr: stderr + `Error: ${err?.message || err}\n`,
+      stderr: stderr + `${errName}: ${errMsg}${lineSuffix}\n`,
       exitCode: 1,
     };
   }

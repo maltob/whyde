@@ -32,4 +32,11 @@ describe('parseHashString', () => {
     const resAlias = parseHashString('#suggest=false');
     expect(resAlias.codeSuggest).toBe(false);
   });
+
+  it('parses theme hash option (dark, light, high-contrast)', () => {
+    expect(parseHashString('#theme=light').theme).toBe('light');
+    expect(parseHashString('#theme=high-contrast').theme).toBe('high-contrast');
+    expect(parseHashString('#theme=hc').theme).toBe('high-contrast');
+    expect(parseHashString('#theme=dark').theme).toBe('dark');
+  });
 });

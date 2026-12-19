@@ -25,6 +25,8 @@ export const ShareModal: React.FC<ShareModalProps> = ({
   const [suggest, setSuggest] = useState(initialSuggest);
   const [selectedFile, setSelectedFile] = useState(initialFile);
   const [copied, setCopied] = useState(false);
+  const [outputMode, setOutputMode] = useState<'link' | 'embed'>('link');
+  const [embedHeight, setEmbedHeight] = useState<string>('650px');
 
   useEffect(() => {
     if (isOpen) {
@@ -34,6 +36,15 @@ export const ShareModal: React.FC<ShareModalProps> = ({
       setCopied(false);
     }
   }, [isOpen, initialFile, initialHighlight, initialSuggest]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isOpen, onClose]);
 
   if (!isOpen) return null;
 
@@ -56,6 +67,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({
   }
 
   const shareUrl = `${origin}?view=project#${params.toString()}`;
+  const embedCode = `<iframe\n  src="${shareUrl}"\n  width="100%"\n  height="${embedHeight}"\n  style="border: 1px solid #334155; border-radius: 8px;"\n  allow="clipboard-read; clipboard-write"\n  title="${project.name.replace(/"/g, '&quot;')}">\n</iframe>`;
   const exceedsLimit = shareUrl.length > 8192;
 
   return (
@@ -208,45 +220,150 @@ export const ShareModal: React.FC<ShareModalProps> = ({
           </div>
         )}
 
-        <div style={{ display: 'flex', gap: '8px', marginBottom: '16px' }}>
-          <input
-            readOnly
-            value={shareUrl}
-            style={{
-              flex: 1,
-              backgroundColor: '#020617',
-              border: '1px solid #334155',
-              borderRadius: '4px',
-              padding: '8px 10px',
-              color: '#e2e8f0',
-              fontSize: '0.8rem',
-              fontFamily: 'monospace',
-              outline: 'none',
-            }}
-            onFocus={(e) => e.target.select()}
-          />
-          <button
-            onClick={() => {
-              navigator.clipboard.writeText(shareUrl);
-              setCopied(true);
-              setTimeout(() => setCopied(false), 2500);
-            }}
-            style={{
-              backgroundColor: copied ? '#16a34a' : '#0284c7',
-              color: '#ffffff',
-              border: 'none',
-              borderRadius: '4px',
-              padding: '0 16px',
-              fontSize: '0.85rem',
-              fontWeight: 600,
-              cursor: 'pointer',
-              whiteSpace: 'nowrap',
-              transition: 'background-color 0.15s ease',
-            }}
-          >
-            {copied ? 'Copied!' : 'Copy Link'}
-          </button>
+        {/* Output Mode Switcher: Direct Link vs LMS Embed */}
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
+          <div style={{ display: 'flex', gap: '4px' }}>
+            <button
+              type="button"
+              onClick={() => { setOutputMode('link'); setCopied(false); }}
+              style={{
+                backgroundColor: outputMode === 'link' ? '#1e293b' : 'transparent',
+                color: outputMode === 'link' ? '#38bdf8' : '#94a3b8',
+                border: `1px solid ${outputMode === 'link' ? '#38bdf8' : '#334155'}`,
+                borderRadius: '4px',
+                padding: '4px 10px',
+                fontSize: '0.78rem',
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              Share Link
+            </button>
+            <button
+              type="button"
+              onClick={() => { setOutputMode('embed'); setCopied(false); }}
+              style={{
+                backgroundColor: outputMode === 'embed' ? '#1e293b' : 'transparent',
+                color: outputMode === 'embed' ? '#38bdf8' : '#94a3b8',
+                border: `1px solid ${outputMode === 'embed' ? '#38bdf8' : '#334155'}`,
+                borderRadius: '4px',
+                padding: '4px 10px',
+                fontSize: '0.78rem',
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              Embed &lt;iframe&gt; (Canvas / LMS)
+            </button>
+          </div>
+          {outputMode === 'embed' && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.75rem', color: '#94a3b8' }}>
+              <label htmlFor="embed-height-select">Height:</label>
+              <select
+                id="embed-height-select"
+                value={embedHeight}
+                onChange={(e) => setEmbedHeight(e.target.value)}
+                style={{
+                  backgroundColor: '#1e293b',
+                  color: '#f8fafc',
+                  border: '1px solid #475569',
+                  borderRadius: '4px',
+                  padding: '2px 6px',
+                  fontSize: '0.75rem',
+                }}
+              >
+                <option value="500px">500px</option>
+                <option value="650px">650px</option>
+                <option value="800px">800px</option>
+              </select>
+            </div>
+          )}
         </div>
+
+        {outputMode === 'link' ? (
+          <div style={{ display: 'flex', gap: '8px', marginBottom: '16px' }}>
+            <input
+              readOnly
+              value={shareUrl}
+              style={{
+                flex: 1,
+                backgroundColor: '#020617',
+                border: '1px solid #334155',
+                borderRadius: '4px',
+                padding: '8px 10px',
+                color: '#e2e8f0',
+                fontSize: '0.8rem',
+                fontFamily: 'monospace',
+                outline: 'none',
+              }}
+              onFocus={(e) => e.target.select()}
+            />
+            <button
+              onClick={() => {
+                navigator.clipboard.writeText(shareUrl);
+                setCopied(true);
+                setTimeout(() => setCopied(false), 2500);
+              }}
+              style={{
+                backgroundColor: copied ? '#16a34a' : '#0284c7',
+                color: '#ffffff',
+                border: 'none',
+                borderRadius: '4px',
+                padding: '0 16px',
+                fontSize: '0.85rem',
+                fontWeight: 600,
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+                transition: 'background-color 0.15s ease',
+              }}
+            >
+              {copied ? 'Copied!' : 'Copy Link'}
+            </button>
+          </div>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginBottom: '16px' }}>
+            <textarea
+              readOnly
+              rows={5}
+              value={embedCode}
+              onFocus={(e) => e.target.select()}
+              style={{
+                width: '100%',
+                backgroundColor: '#020617',
+                border: '1px solid #334155',
+                borderRadius: '4px',
+                padding: '8px 10px',
+                color: '#e2e8f0',
+                fontSize: '0.76rem',
+                fontFamily: 'monospace',
+                outline: 'none',
+                resize: 'none',
+                boxSizing: 'border-box',
+              }}
+            />
+            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+              <button
+                onClick={() => {
+                  navigator.clipboard.writeText(embedCode);
+                  setCopied(true);
+                  setTimeout(() => setCopied(false), 2500);
+                }}
+                style={{
+                  backgroundColor: copied ? '#16a34a' : '#0284c7',
+                  color: '#ffffff',
+                  border: 'none',
+                  borderRadius: '4px',
+                  padding: '6px 16px',
+                  fontSize: '0.82rem',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                {copied ? 'Copied Embed HTML!' : 'Copy Embed HTML'}
+              </button>
+            </div>
+          </div>
+        )}
 
         <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
           <button

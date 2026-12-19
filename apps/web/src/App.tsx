@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { Project } from '@ide/project-model';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { Project, validateProject } from '@ide/project-model';
 import { IndexedDbProjectRepository } from '@ide/storage-browser';
 import { AutoSaveManager } from '@ide/storage-browser/autosave';
 import { Header, SavedProjectItem } from './Header.js';
@@ -7,11 +7,16 @@ import { FileTree } from './FileTree.js';
 import { Editor } from './Editor.js';
 import { XtermTerminal } from './XtermTerminal.js';
 import { ShareModal } from './ShareModal.js';
+import { ShortcutsModal } from './ShortcutsModal.js';
+import { GlobalSearchModal } from './GlobalSearchModal.js';
+import { CommandPaletteModal, PaletteCommand } from './CommandPaletteModal.js';
 import { AssignmentPanel } from './AssignmentPanel.js';
 import { useRunner } from './useRunner.js';
 import { STARTER_PROJECTS, BLANK_PROJECTS } from './templates.js';
-import { parseUrlHash, setUrlHash } from './hashParams.js';
+import { parseUrlHash, setUrlHash, ThemeMode } from './hashParams.js';
 import { exportProjectToUrlHash, importProjectFromUrlHash } from '@ide/sharing';
+import { parseDiagnosticsFromStderr, EditorDiagnostic } from './errorParser.js';
+import { createZipBlob } from './zipExport.js';
 
 const repo = new IndexedDbProjectRepository();
 
@@ -44,16 +49,47 @@ export const App: React.FC = () => {
   });
   const [saveStatus, setSaveStatus] = useState<'saved' | 'saving' | 'error'>('saved');
   const [terminalHeight, setTerminalHeight] = useState<number>(240);
+  const [terminalWidth, setTerminalWidth] = useState<number>(420);
+  const [layoutMode, setLayoutMode] = useState<'bottom' | 'side'>(() => {
+    try {
+      const saved = localStorage.getItem('whyde:layoutMode');
+      return saved === 'side' ? 'side' : 'bottom';
+    } catch {
+      return 'bottom';
+    }
+  });
+  const [fontSize, setFontSize] = useState<number>(() => {
+    try {
+      const saved = parseInt(localStorage.getItem('whyde:fontSize') || '', 10);
+      return Number.isFinite(saved) && saved >= 11 && saved <= 24 ? saved : 14;
+    } catch {
+      return 14;
+    }
+  });
+  const [theme, setTheme] = useState<ThemeMode>(() => {
+    if (initialHash.theme) return initialHash.theme;
+    try {
+      const saved = localStorage.getItem('whyde:theme');
+      if (saved === 'light' || saved === 'dark' || saved === 'high-contrast') return saved;
+    } catch {}
+    return 'dark';
+  });
   const [isTerminalMaximized, setIsTerminalMaximized] = useState<boolean>(false);
   const [activeCenterTab, setActiveCenterTab] = useState<'editor' | 'terminal'>('editor');
   const [notice, setNotice] = useState<string | null>(null);
   const [shareModalOpen, setShareModalOpen] = useState<boolean>(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState<boolean>(false);
+  const [globalSearchOpen, setGlobalSearchOpen] = useState<boolean>(false);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState<boolean>(false);
+  const [jumpTarget, setJumpTarget] = useState<{ line: number; seq: number } | null>(null);
   const [shareRawSnapshotHash, setShareRawSnapshotHash] = useState<string>('');
   const [showAssignments, setShowAssignments] = useState<boolean>(false);
   const [explorerOpen, setExplorerOpen] = useState<boolean>(true);
+  const [diagnosticsDismissed, setDiagnosticsDismissed] = useState<boolean>(false);
 
   const isDraggingSplitterRef = useRef<boolean>(false);
   const autoSaveRef = useRef<AutoSaveManager | null>(null);
+  const starterSnapshotRef = useRef<Project | null>(null);
 
   const activeFile = project.files.find((f) => f.path === activeFilePath) || project.files[0];
 
@@ -69,6 +105,104 @@ export const App: React.FC = () => {
     clearOutput,
     resetForProjectSwitch,
   } = useRunner(project, activeFile);
+
+  // Reset dismissed state whenever a new run begins
+  useEffect(() => {
+    if (isRunning) {
+      setDiagnosticsDismissed(false);
+    }
+  }, [isRunning]);
+
+  // Sync theme to <html data-theme="...">
+  useEffect(() => {
+    if (typeof document !== 'undefined') {
+      document.documentElement.setAttribute('data-theme', theme);
+    }
+  }, [theme]);
+
+  // Global shortcuts: Ctrl+Shift+P (Command Palette), Ctrl+Shift+F (Global Search), F1 (Shortcuts)
+  useEffect(() => {
+    const onGlobalKey = (e: KeyboardEvent) => {
+      if (e.key === 'F1') {
+        e.preventDefault();
+        setShortcutsOpen((prev) => !prev);
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'p') {
+        e.preventDefault();
+        setCommandPaletteOpen((prev) => !prev);
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        setGlobalSearchOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onGlobalKey);
+    return () => window.removeEventListener('keydown', onGlobalKey);
+  }, []);
+
+  // Derive inline editor diagnostics from the most recent run's stderr logs
+  const diagnostics: EditorDiagnostic[] = useMemo(() => {
+    if (diagnosticsDismissed || logs.length === 0) return [];
+    let lastRunStart = 0;
+    for (let i = logs.length - 1; i >= 0; i--) {
+      if (logs[i].type === 'info' && logs[i].text.includes('Compiling and running')) {
+        lastRunStart = i;
+        break;
+      }
+    }
+    const latestStderr = logs
+      .slice(lastRunStart)
+      .filter((l) => l.type === 'stderr')
+      .map((l) => l.text)
+      .join('');
+    if (!latestStderr.trim()) return [];
+    return parseDiagnosticsFromStderr(
+      latestStderr,
+      project.language,
+      project.files.map((f) => f.path)
+    );
+  }, [logs, project.language, project.files, diagnosticsDismissed]);
+
+  const handleToggleLayout = () => {
+    setLayoutMode((prev) => {
+      const next = prev === 'bottom' ? 'side' : 'bottom';
+      try {
+        localStorage.setItem('whyde:layoutMode', next);
+      } catch {}
+      return next;
+    });
+  };
+
+  const handleFontSizeChange = (nextSize: number) => {
+    const clamped = Math.max(11, Math.min(24, nextSize));
+    setFontSize(clamped);
+    try {
+      localStorage.setItem('whyde:fontSize', String(clamped));
+    } catch {}
+  };
+
+  const applyTheme = (nextTheme: ThemeMode) => {
+    setTheme(nextTheme);
+    try {
+      localStorage.setItem('whyde:theme', nextTheme);
+    } catch {}
+    showNotice(`Switched theme to ${nextTheme === 'high-contrast' ? 'High Contrast' : nextTheme === 'light' ? 'Light' : 'Dark'}.`);
+  };
+
+  const handleCycleTheme = () => {
+    const order: ThemeMode[] = ['dark', 'light', 'high-contrast'];
+    const next = order[(order.indexOf(theme) + 1) % order.length];
+    applyTheme(next);
+  };
+
+  const handleJumpToFileLine = (targetFile: string, line: number) => {
+    handleSelectFile(targetFile);
+    setActiveCenterTab('editor');
+    setIsTerminalMaximized(false);
+    setJumpTarget({ line, seq: Date.now() + Math.random() });
+  };
 
   const showNotice = (msg: string) => {
     setNotice(msg);
@@ -125,6 +259,29 @@ export const App: React.FC = () => {
     window.addEventListener('mouseup', handleMouseUp);
   };
 
+  const handleSideSplitterMouseDown = (e: React.MouseEvent) => {
+    e.preventDefault();
+    isDraggingSplitterRef.current = true;
+    const startX = e.clientX;
+    const startWidth = terminalWidth;
+
+    const handleMouseMove = (moveEvent: MouseEvent) => {
+      if (!isDraggingSplitterRef.current) return;
+      const deltaX = moveEvent.clientX - startX;
+      const newWidth = Math.max(240, Math.min(window.innerWidth - 320, startWidth - deltaX));
+      setTerminalWidth(newWidth);
+    };
+
+    const handleMouseUp = () => {
+      isDraggingSplitterRef.current = false;
+      window.removeEventListener('mousemove', handleMouseMove);
+      window.removeEventListener('mouseup', handleMouseUp);
+    };
+
+    window.addEventListener('mousemove', handleMouseMove);
+    window.addEventListener('mouseup', handleMouseUp);
+  };
+
   // Initialize storage repository & load last project or fallback to starter
   useEffect(() => {
     const autoSave = new AutoSaveManager(repo, {
@@ -141,6 +298,10 @@ export const App: React.FC = () => {
       if (typeof window !== 'undefined' && window.location.hash.includes('#p=v1.')) {
         const importRes = importProjectFromUrlHash(window.location.hash);
         if (importRes.success && importRes.project) {
+          starterSnapshotRef.current = {
+            ...importRes.project,
+            files: importRes.project.files.map((f) => ({ ...f })),
+          };
           setProject(importRes.project);
           setActiveFilePath(importRes.project.entrypoint);
           setOpenTabs([importRes.project.entrypoint]);
@@ -434,6 +595,70 @@ export const App: React.FC = () => {
     triggerDownload(`${safeName || 'project'}.json`, JSON.stringify(project, null, 2), 'application/json');
   };
 
+  const handleDownloadZip = () => {
+    const safeName = project.name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    const blob = createZipBlob(project.files.map((f) => ({ path: f.path, content: f.content })));
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${safeName || 'project'}.zip`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    showNotice(`Downloaded ${safeName || 'project'}.zip (${project.files.length} files).`);
+  };
+
+  const handleImportProjectJson = async (jsonText: string) => {
+    try {
+      const parsed = JSON.parse(jsonText);
+      const validation = validateProject(parsed);
+      if (!validation.success) {
+        showNotice(`Invalid project JSON: ${validation.errors[0]}`);
+        return;
+      }
+      resetForProjectSwitch();
+      const imported: Project = {
+        ...validation.project,
+        id: `proj-import-${Date.now()}`,
+        updatedAt: new Date().toISOString(),
+      };
+      setProject(imported);
+      setActiveFilePath(imported.entrypoint);
+      setOpenTabs([imported.entrypoint]);
+      syncUrlHash({ lang: imported.language, file: imported.entrypoint });
+      const rev = await repo.save(imported);
+      autoSaveRef.current?.setInitialRevision(rev);
+      refreshSavedProjects();
+      showNotice(`Imported "${imported.name}" successfully.`);
+    } catch (err: any) {
+      showNotice(`Could not import JSON: ${err?.message || err}`);
+    }
+  };
+
+  const handleResetToStarter = () => {
+    resetForProjectSwitch();
+    const baseTemplate =
+      starterSnapshotRef.current && starterSnapshotRef.current.id === project.id
+        ? starterSnapshotRef.current
+        : initialHash.blank
+          ? BLANK_PROJECTS[project.language]()
+          : STARTER_PROJECTS[project.language]();
+
+    const resetProj: Project = {
+      ...project,
+      entrypoint: baseTemplate.entrypoint,
+      files: baseTemplate.files.map((f) => ({ ...f })),
+      updatedAt: new Date().toISOString(),
+    };
+    setProject(resetProj);
+    setActiveFilePath(resetProj.entrypoint);
+    setOpenTabs([resetProj.entrypoint]);
+    setDiagnosticsDismissed(true);
+    autoSaveRef.current?.scheduleSave(resetProj);
+    showNotice('Workspace reset to starter code.');
+  };
+
   const handleToggleSyntaxColoring = (enabled: boolean) => {
     setSyntaxColoring(enabled);
     syncUrlHash({ highlight: enabled });
@@ -460,6 +685,135 @@ export const App: React.FC = () => {
 
   const isTerminalActive = activeCenterTab === 'terminal' || isTerminalMaximized;
 
+  const paletteCommands: PaletteCommand[] = useMemo(() => {
+    const cmds: PaletteCommand[] = [
+      {
+        id: 'run',
+        category: 'Run',
+        label: isRunning ? 'Stop Execution' : 'Run Project',
+        shortcut: 'Ctrl+Enter',
+        keywords: 'execute start compile',
+        action: () => (isRunning ? handleStop() : handleRun()),
+      },
+      {
+        id: 'clear-terminal',
+        category: 'Terminal',
+        label: 'Clear Terminal Output & Plots',
+        keywords: 'reset console',
+        action: clearOutput,
+      },
+      {
+        id: 'global-search',
+        category: 'Search',
+        label: 'Search Across All Project Files',
+        shortcut: 'Ctrl+Shift+F',
+        keywords: 'find grep workspace',
+        action: () => setGlobalSearchOpen(true),
+      },
+      {
+        id: 'toggle-layout',
+        category: 'View',
+        label: layoutMode === 'side' ? 'Switch to Stacked (Bottom Terminal) Layout' : 'Switch to Side-by-Side Layout',
+        keywords: 'split pane',
+        action: handleToggleLayout,
+      },
+      {
+        id: 'toggle-explorer',
+        category: 'View',
+        label: explorerOpen ? 'Hide File Explorer' : 'Show File Explorer',
+        keywords: 'sidebar files',
+        action: () => setExplorerOpen((p) => !p),
+      },
+      {
+        id: 'toggle-tests',
+        category: 'View',
+        label: showAssignments ? 'Close Lab & Test Runner' : 'Open Lab & Test Runner',
+        keywords: 'assignments grade autograder',
+        action: () => setShowAssignments((p) => !p),
+      },
+      {
+        id: 'theme-dark',
+        category: 'Theme',
+        label: 'Switch Theme: Dark',
+        keywords: 'color night',
+        action: () => applyTheme('dark'),
+      },
+      {
+        id: 'theme-light',
+        category: 'Theme',
+        label: 'Switch Theme: Light (Classroom / Projector)',
+        keywords: 'color day bright',
+        action: () => applyTheme('light'),
+      },
+      {
+        id: 'theme-hc',
+        category: 'Theme',
+        label: 'Switch Theme: High Contrast (WCAG AAA)',
+        keywords: 'accessibility a11y',
+        action: () => applyTheme('high-contrast'),
+      },
+      {
+        id: 'font-inc',
+        category: 'Editor',
+        label: `Increase Font Size (${fontSize}px -> ${Math.min(24, fontSize + 1)}px)`,
+        shortcut: 'Ctrl+=',
+        action: () => handleFontSizeChange(fontSize + 1),
+      },
+      {
+        id: 'font-dec',
+        category: 'Editor',
+        label: `Decrease Font Size (${fontSize}px -> ${Math.max(11, fontSize - 1)}px)`,
+        shortcut: 'Ctrl+-',
+        action: () => handleFontSizeChange(fontSize - 1),
+      },
+      {
+        id: 'share',
+        category: 'Project',
+        label: 'Share Snapshot Link / Copy LMS Embed <iframe>',
+        keywords: 'export url canvas',
+        action: handleShareClick,
+      },
+      {
+        id: 'download-zip',
+        category: 'Project',
+        label: 'Download Entire Project as .zip',
+        keywords: 'export archive homework',
+        action: handleDownloadZip,
+      },
+      {
+        id: 'reset-starter',
+        category: 'Project',
+        label: 'Reset Workspace to Starter Code',
+        keywords: 'revert restore',
+        action: handleResetToStarter,
+      },
+      {
+        id: 'shortcuts',
+        category: 'Help',
+        label: 'Show Keyboard Shortcuts Reference',
+        shortcut: 'F1',
+        keywords: 'keys help',
+        action: () => setShortcutsOpen(true),
+      },
+    ];
+
+    for (const f of project.files) {
+      cmds.push({
+        id: `open-file:${f.path}`,
+        category: 'File',
+        label: `Open ${f.path}`,
+        keywords: f.path,
+        action: () => {
+          handleSelectFile(f.path);
+          setActiveCenterTab('editor');
+          setIsTerminalMaximized(false);
+        },
+      });
+    }
+
+    return cmds;
+  }, [isRunning, layoutMode, explorerOpen, showAssignments, fontSize, project.files, theme]);
+
   return (
     <div
       style={{
@@ -485,12 +839,22 @@ export const App: React.FC = () => {
         onRenameProject={handleRenameProject}
         onDeleteSavedProject={handleDeleteSavedProject}
         onDownloadActiveFile={handleDownloadActiveFile}
+        onDownloadZip={handleDownloadZip}
         onExportProjectJson={handleExportProjectJson}
+        onImportProjectJson={handleImportProjectJson}
+        onResetToStarter={handleResetToStarter}
         onShare={handleShareClick}
         showAssignments={showAssignments}
         onToggleAssignments={() => setShowAssignments((p) => !p)}
         explorerOpen={explorerOpen}
         onToggleExplorer={() => setExplorerOpen((p) => !p)}
+        layoutMode={layoutMode}
+        onToggleLayout={handleToggleLayout}
+        theme={theme}
+        onCycleTheme={handleCycleTheme}
+        onOpenGlobalSearch={() => setGlobalSearchOpen(true)}
+        onOpenCommandPalette={() => setCommandPaletteOpen(true)}
+        onOpenShortcuts={() => setShortcutsOpen(true)}
       />
       <div style={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
         {explorerOpen && (
@@ -598,74 +962,115 @@ export const App: React.FC = () => {
             </button>
           </div>
 
-          {!isTerminalActive && (
-            <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-              <Editor
-                filePath={activeFile.path}
-                content={activeFile.content}
-                syntaxColoring={syntaxColoring}
-                onToggleSyntaxColoring={handleToggleSyntaxColoring}
-                showColoringButton={initialHash.highlight !== false}
-                codeSuggest={codeSuggest}
-                onToggleCodeSuggest={(enabled) => {
-                  setCodeSuggest(enabled);
-                  syncUrlHash({ codeSuggest: enabled });
-                }}
-                showSuggestButton={initialHash.codeSuggest !== false}
-                allFilePaths={project.files.map((f) => f.path)}
-                allFiles={project.files.map((f) => ({ path: f.path, content: f.content }))}
-                onRun={handleRun}
-                onChange={handleContentChange}
-              />
-            </div>
-          )}
-
-          {!isTerminalActive && (
-            <div
-              role="separator"
-              aria-orientation="horizontal"
-              title="Drag up or down to resize terminal"
-              onMouseDown={handleSplitterMouseDown}
-              style={{
-                height: '4px',
-                backgroundColor: '#1e293b',
-                cursor: 'row-resize',
-                transition: 'background-color 0.15s ease',
-                userSelect: 'none',
-                zIndex: 10,
-              }}
-              onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = '#38bdf8')}
-              onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = '#1e293b')}
-            />
-          )}
-
           <div
             style={{
-              height: isTerminalActive ? '100%' : `${terminalHeight}px`,
-              display: !isTerminalActive && terminalHeight === 0 ? 'none' : 'flex',
-              flexDirection: 'column',
+              flex: 1,
+              display: 'flex',
+              flexDirection: layoutMode === 'side' && !isTerminalActive ? 'row' : 'column',
               overflow: 'hidden',
-              flex: isTerminalActive ? 1 : undefined,
             }}
           >
-            <XtermTerminal
-              logs={logs}
-              plots={plots}
-              pendingStdin={pendingStdin}
-              onSupplyStdin={handleSupplyStdin}
-              onClear={clearOutput}
-              height="100%"
-              isMaximized={isTerminalActive}
-              onToggleMaximize={() => {
-                if (isTerminalActive) {
-                  setActiveCenterTab('editor');
-                  setIsTerminalMaximized(false);
-                } else {
-                  setActiveCenterTab('terminal');
-                  setIsTerminalMaximized(true);
-                }
+            {!isTerminalActive && (
+              <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden', minWidth: 0 }}>
+                <Editor
+                  filePath={activeFile.path}
+                  content={activeFile.content}
+                  syntaxColoring={syntaxColoring}
+                  onToggleSyntaxColoring={handleToggleSyntaxColoring}
+                  showColoringButton={initialHash.highlight !== false}
+                  codeSuggest={codeSuggest}
+                  onToggleCodeSuggest={(enabled) => {
+                    setCodeSuggest(enabled);
+                    syncUrlHash({ codeSuggest: enabled });
+                  }}
+                  showSuggestButton={initialHash.codeSuggest !== false}
+                  allFilePaths={project.files.map((f) => f.path)}
+                  allFiles={project.files.map((f) => ({ path: f.path, content: f.content }))}
+                  diagnostics={diagnostics}
+                  onDismissDiagnostics={() => setDiagnosticsDismissed(true)}
+                  onJumpToFile={handleJumpToFileLine}
+                  jumpTarget={jumpTarget}
+                  fontSize={fontSize}
+                  onFontSizeChange={handleFontSizeChange}
+                  onRun={handleRun}
+                  onChange={handleContentChange}
+                />
+              </div>
+            )}
+
+            {!isTerminalActive && layoutMode === 'bottom' && (
+              <div
+                role="separator"
+                aria-orientation="horizontal"
+                title="Drag up or down to resize terminal"
+                onMouseDown={handleSplitterMouseDown}
+                style={{
+                  height: '4px',
+                  backgroundColor: '#1e293b',
+                  cursor: 'row-resize',
+                  transition: 'background-color 0.15s ease',
+                  userSelect: 'none',
+                  zIndex: 10,
+                }}
+                onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = '#38bdf8')}
+                onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = '#1e293b')}
+              />
+            )}
+
+            {!isTerminalActive && layoutMode === 'side' && (
+              <div
+                role="separator"
+                aria-orientation="vertical"
+                title="Drag left or right to resize terminal"
+                onMouseDown={handleSideSplitterMouseDown}
+                style={{
+                  width: '4px',
+                  backgroundColor: '#1e293b',
+                  cursor: 'col-resize',
+                  transition: 'background-color 0.15s ease',
+                  userSelect: 'none',
+                  zIndex: 10,
+                }}
+                onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = '#38bdf8')}
+                onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = '#1e293b')}
+              />
+            )}
+
+            <div
+              style={{
+                height: isTerminalActive || layoutMode === 'side' ? '100%' : `${terminalHeight}px`,
+                width: !isTerminalActive && layoutMode === 'side' ? `${terminalWidth}px` : '100%',
+                display: !isTerminalActive && layoutMode === 'bottom' && terminalHeight === 0 ? 'none' : 'flex',
+                flexDirection: 'column',
+                overflow: 'hidden',
+                flex: isTerminalActive ? 1 : undefined,
+                flexShrink: 0,
               }}
-            />
+            >
+              <XtermTerminal
+                logs={logs}
+                plots={plots}
+                pendingStdin={pendingStdin}
+                onSupplyStdin={handleSupplyStdin}
+                onClear={clearOutput}
+                height="100%"
+                width="100%"
+                fontSize={fontSize}
+                theme={theme}
+                layoutMode={layoutMode}
+                onToggleLayout={handleToggleLayout}
+                isMaximized={isTerminalActive}
+                onToggleMaximize={() => {
+                  if (isTerminalActive) {
+                    setActiveCenterTab('editor');
+                    setIsTerminalMaximized(false);
+                  } else {
+                    setActiveCenterTab('terminal');
+                    setIsTerminalMaximized(true);
+                  }
+                }}
+              />
+            </div>
           </div>
         </div>
         {showAssignments && (
@@ -712,6 +1117,21 @@ export const App: React.FC = () => {
         initialSuggest={codeSuggest}
         initialFile={activeFilePath}
         onClose={() => setShareModalOpen(false)}
+      />
+
+      <ShortcutsModal isOpen={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+
+      <GlobalSearchModal
+        isOpen={globalSearchOpen}
+        files={project.files.map((f) => ({ path: f.path, content: f.content }))}
+        onSelectMatch={handleJumpToFileLine}
+        onClose={() => setGlobalSearchOpen(false)}
+      />
+
+      <CommandPaletteModal
+        isOpen={commandPaletteOpen}
+        commands={paletteCommands}
+        onClose={() => setCommandPaletteOpen(false)}
       />
     </div>
   );

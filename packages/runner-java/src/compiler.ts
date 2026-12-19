@@ -523,6 +523,33 @@ class JavaHashMap<K = any, V = any> {
   }
 }
 
+class JavaHashSet<T = any> {
+  private set = new Set<T>();
+  add(value: T): boolean {
+    const had = this.set.has(value);
+    this.set.add(value);
+    return !had;
+  }
+  contains(value: T): boolean {
+    return this.set.has(value);
+  }
+  remove(value: T): boolean {
+    return this.set.delete(value);
+  }
+  size(): number {
+    return this.set.size;
+  }
+  isEmpty(): boolean {
+    return this.set.size === 0;
+  }
+  clear(): void {
+    this.set.clear();
+  }
+  [Symbol.iterator](): IterableIterator<T> {
+    return this.set[Symbol.iterator]();
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Java AWT & 2D Graphics Canvas Emulation
 // ---------------------------------------------------------------------------
@@ -1011,9 +1038,9 @@ function evalJavaExpr(
     return new JavaHashMap();
   }
 
-  // Convert new HashSet(...) -> Set
+  // Convert new HashSet(...) -> JavaHashSet
   if (/^new\s+(?:java\.util\.)?(?:HashSet|Set|TreeSet|LinkedHashSet)(?:<[^>]*>)?\s*\(\s*\)$/i.test(clean)) {
-    return new Set();
+    return new JavaHashSet();
   }
 
   // Convert .length() to .length for strings & arrays only if not an object with a length() method
@@ -2236,8 +2263,19 @@ export async function compileAndRunJava(
       } catch (err: any) {
         let caught = false;
         if (node.catches && node.catches.length > 0) {
+          const errMsg = err?.message || String(err);
+          const javaErrObj = {
+            message: errMsg,
+            getMessage: () => errMsg,
+            toString: () => errMsg,
+            printStackTrace: () => {
+              const stackText = `${err?.stack || errMsg}\n`;
+              stderr += stackText;
+              options.onStderr?.(stackText);
+            },
+          };
           for (const c of node.catches) {
-            scope[c.errVar] = err?.message || String(err);
+            scope[c.errVar] = javaErrObj;
             for (const child of c.body) {
               const res = await executeNode(child);
               if (res) return res;

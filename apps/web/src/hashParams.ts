@@ -1,6 +1,8 @@
 /**
  * Parses URL hash parameters (e.g. #lang=cpp&blank=true&hideNewProject=true&highlight=off&file=src/main.cpp)
  */
+export type ThemeMode = 'dark' | 'light' | 'high-contrast';
+
 export interface UrlHashOptions {
   lang?: 'python' | 'cpp' | 'java' | 'javascript';
   blank?: boolean;
@@ -8,6 +10,7 @@ export interface UrlHashOptions {
   file?: string;
   hideNewProject?: boolean;
   codeSuggest?: boolean;
+  theme?: ThemeMode;
 }
 
 export function parseHashString(hash: string): UrlHashOptions {
@@ -53,6 +56,11 @@ export function parseHashString(hash: string): UrlHashOptions {
     result.file = file;
   }
 
+  const theme = params.get('theme');
+  if (theme === 'dark' || theme === 'light' || theme === 'high-contrast' || theme === 'hc') {
+    result.theme = theme === 'hc' ? 'high-contrast' : theme;
+  }
+
   return result;
 }
 
@@ -76,6 +84,7 @@ export function setUrlHash(options: UrlHashOptions): void {
   if (options.highlight !== undefined) params.set('highlight', options.highlight ? 'on' : 'off');
   if (options.codeSuggest !== undefined) params.set('codeSuggest', options.codeSuggest ? '1' : '0');
   if (options.file) params.set('file', options.file);
+  if (options.theme && options.theme !== 'dark') params.set('theme', options.theme);
 
   const hash = params.toString();
   window.history.replaceState(null, '', hash ? `#${hash}` : window.location.pathname);

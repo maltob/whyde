@@ -1,6 +1,31 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Play, Square, Save, HardDrive, Loader2, Share2, ChevronDown, Download, Edit2, Trash2, BookOpen, PanelLeft } from 'lucide-react';
+import {
+  Play,
+  Square,
+  Save,
+  HardDrive,
+  Loader2,
+  Share2,
+  ChevronDown,
+  Download,
+  Upload,
+  Edit2,
+  Trash2,
+  BookOpen,
+  PanelLeft,
+  RotateCcw,
+  Archive,
+  Keyboard,
+  Columns2,
+  Rows2,
+  Search,
+  Command,
+  Sun,
+  Moon,
+  Contrast,
+} from 'lucide-react';
 import { Project } from '@ide/project-model';
+import { ThemeMode } from './hashParams.js';
 
 export interface SavedProjectItem {
   id: string;
@@ -23,12 +48,22 @@ interface HeaderProps {
   onRenameProject?: (newName: string) => void;
   onDeleteSavedProject?: (id: string) => void;
   onDownloadActiveFile?: () => void;
+  onDownloadZip?: () => void;
   onExportProjectJson?: () => void;
+  onImportProjectJson?: (jsonText: string) => void;
+  onResetToStarter?: () => void;
   onShare?: () => void;
   showAssignments?: boolean;
   onToggleAssignments?: () => void;
   explorerOpen?: boolean;
   onToggleExplorer?: () => void;
+  layoutMode?: 'bottom' | 'side';
+  onToggleLayout?: () => void;
+  theme?: ThemeMode;
+  onCycleTheme?: () => void;
+  onOpenGlobalSearch?: () => void;
+  onOpenCommandPalette?: () => void;
+  onOpenShortcuts?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -45,17 +80,29 @@ export const Header: React.FC<HeaderProps> = ({
   onRenameProject,
   onDeleteSavedProject,
   onDownloadActiveFile,
+  onDownloadZip,
   onExportProjectJson,
+  onImportProjectJson,
+  onResetToStarter,
   onShare,
   showAssignments = false,
   onToggleAssignments,
   explorerOpen = true,
   onToggleExplorer,
+  layoutMode = 'bottom',
+  onToggleLayout,
+  theme = 'dark',
+  onCycleTheme,
+  onOpenGlobalSearch,
+  onOpenCommandPalette,
+  onOpenShortcuts,
 }) => {
   const [menuOpen, setMenuOpen] = useState(false);
   const [isRenamingProject, setIsRenamingProject] = useState(false);
+  const [confirmingReset, setConfirmingReset] = useState(false);
   const [projectNameInput, setProjectNameInput] = useState(project.name);
   const menuRef = useRef<HTMLDivElement>(null);
+  const importInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     setProjectNameInput(project.name);
@@ -67,6 +114,7 @@ export const Header: React.FC<HeaderProps> = ({
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
         setMenuOpen(false);
         setIsRenamingProject(false);
+        setConfirmingReset(false);
       }
     };
     document.addEventListener('mousedown', onDocClick);
@@ -219,8 +267,33 @@ export const Header: React.FC<HeaderProps> = ({
                 </div>
               )}
 
-              {(onDownloadActiveFile || onExportProjectJson) && (
+              {(onDownloadActiveFile || onDownloadZip || onExportProjectJson || onImportProjectJson || onResetToStarter) && (
                 <div style={{ padding: '4px 0', borderBottom: '1px solid #1e293b' }}>
+                  {onDownloadZip && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onDownloadZip();
+                      }}
+                      style={{
+                        width: '100%',
+                        background: 'none',
+                        border: 'none',
+                        color: '#e2e8f0',
+                        cursor: 'pointer',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '8px',
+                        padding: '6px 12px',
+                        textAlign: 'left',
+                        fontSize: '0.8rem',
+                      }}
+                    >
+                      <Archive size={13} color="#a78bfa" />
+                      <span>Download Project (.zip)</span>
+                    </button>
+                  )}
                   {onDownloadActiveFile && (
                     <button
                       type="button"
@@ -270,6 +343,119 @@ export const Header: React.FC<HeaderProps> = ({
                       <Download size={13} color="#38bdf8" />
                       <span>Export Project (.json)</span>
                     </button>
+                  )}
+                  {onImportProjectJson && !hideNewProject && (
+                    <>
+                      <input
+                        ref={importInputRef}
+                        type="file"
+                        accept=".json,application/json"
+                        style={{ display: 'none' }}
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          if (!file) return;
+                          file.text().then((text) => {
+                            onImportProjectJson(text);
+                            setMenuOpen(false);
+                          });
+                          e.target.value = '';
+                        }}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => importInputRef.current?.click()}
+                        style={{
+                          width: '100%',
+                          background: 'none',
+                          border: 'none',
+                          color: '#e2e8f0',
+                          cursor: 'pointer',
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: '8px',
+                          padding: '6px 12px',
+                          textAlign: 'left',
+                          fontSize: '0.8rem',
+                        }}
+                      >
+                        <Upload size={13} color="#fbbf24" />
+                        <span>Import Project (.json)</span>
+                      </button>
+                    </>
+                  )}
+                  {onResetToStarter && (
+                    confirmingReset ? (
+                      <div
+                        style={{
+                          padding: '6px 12px',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: '6px',
+                          backgroundColor: 'rgba(239, 68, 68, 0.12)',
+                        }}
+                      >
+                        <span style={{ fontSize: '0.75rem', color: '#fca5a5' }}>Reset files?</span>
+                        <div style={{ display: 'flex', gap: '4px' }}>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setConfirmingReset(false);
+                              setMenuOpen(false);
+                              onResetToStarter();
+                            }}
+                            style={{
+                              backgroundColor: '#dc2626',
+                              color: '#fff',
+                              border: 'none',
+                              borderRadius: '3px',
+                              padding: '2px 8px',
+                              fontSize: '0.72rem',
+                              fontWeight: 600,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            Reset
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmingReset(false)}
+                            style={{
+                              backgroundColor: '#1e293b',
+                              color: '#cbd5e1',
+                              border: '1px solid #475569',
+                              borderRadius: '3px',
+                              padding: '2px 6px',
+                              fontSize: '0.72rem',
+                              cursor: 'pointer',
+                            }}
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmingReset(true)}
+                        style={{
+                          width: '100%',
+                          background: 'none',
+                          border: 'none',
+                          color: '#fca5a5',
+                          cursor: 'pointer',
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: '8px',
+                          padding: '6px 12px',
+                          textAlign: 'left',
+                          fontSize: '0.8rem',
+                        }}
+                      >
+                        <RotateCcw size={13} color="#f87171" />
+                        <span>Reset to Starter Code</span>
+                      </button>
+                    )
                   )}
                 </div>
               )}
@@ -433,6 +619,116 @@ export const Header: React.FC<HeaderProps> = ({
               <option value="cpp-blank">C++ (Blank)</option>
             </optgroup>
           </select>
+        )}
+
+        {/* Global Multi-File Search Button */}
+        {onOpenGlobalSearch && (
+          <button
+            type="button"
+            aria-label="Search Across Files"
+            title="Search Across Project Files (Ctrl+Shift+F)"
+            onClick={onOpenGlobalSearch}
+            style={{
+              backgroundColor: '#1e293b',
+              color: '#cbd5e1',
+              border: '1px solid #475569',
+              padding: '5px 8px',
+              borderRadius: '4px',
+              display: 'flex',
+              alignItems: 'center',
+              cursor: 'pointer',
+            }}
+          >
+            <Search size={14} />
+          </button>
+        )}
+
+        {/* Command Palette Button */}
+        {onOpenCommandPalette && (
+          <button
+            type="button"
+            aria-label="Command Palette"
+            title="Open Command Palette (Ctrl+Shift+P)"
+            onClick={onOpenCommandPalette}
+            style={{
+              backgroundColor: '#1e293b',
+              color: '#cbd5e1',
+              border: '1px solid #475569',
+              padding: '5px 8px',
+              borderRadius: '4px',
+              display: 'flex',
+              alignItems: 'center',
+              cursor: 'pointer',
+            }}
+          >
+            <Command size={14} />
+          </button>
+        )}
+
+        {/* Theme Switcher (Dark -> Light -> High Contrast) */}
+        {onCycleTheme && (
+          <button
+            type="button"
+            aria-label={`Switch Theme (Current: ${theme})`}
+            title={`Theme: ${theme === 'high-contrast' ? 'High Contrast' : theme === 'light' ? 'Light' : 'Dark'} (click to switch)`}
+            onClick={onCycleTheme}
+            style={{
+              backgroundColor: '#1e293b',
+              color: '#cbd5e1',
+              border: '1px solid #475569',
+              padding: '5px 8px',
+              borderRadius: '4px',
+              display: 'flex',
+              alignItems: 'center',
+              cursor: 'pointer',
+            }}
+          >
+            {theme === 'light' ? <Sun size={14} /> : theme === 'high-contrast' ? <Contrast size={14} /> : <Moon size={14} />}
+          </button>
+        )}
+
+        {/* Layout Toggle (Bottom vs Side-by-Side) */}
+        {onToggleLayout && (
+          <button
+            type="button"
+            aria-label={layoutMode === 'side' ? 'Switch to Stacked Layout' : 'Switch to Side-by-Side Layout'}
+            title={layoutMode === 'side' ? 'Switch to Bottom Terminal Layout' : 'Switch to Side-by-Side Layout'}
+            onClick={onToggleLayout}
+            style={{
+              backgroundColor: '#1e293b',
+              color: '#cbd5e1',
+              border: '1px solid #475569',
+              padding: '5px 8px',
+              borderRadius: '4px',
+              display: 'flex',
+              alignItems: 'center',
+              cursor: 'pointer',
+            }}
+          >
+            {layoutMode === 'side' ? <Rows2 size={14} /> : <Columns2 size={14} />}
+          </button>
+        )}
+
+        {/* Keyboard Shortcuts Button */}
+        {onOpenShortcuts && (
+          <button
+            type="button"
+            aria-label="Keyboard Shortcuts"
+            title="Keyboard Shortcuts (F1)"
+            onClick={onOpenShortcuts}
+            style={{
+              backgroundColor: '#1e293b',
+              color: '#cbd5e1',
+              border: '1px solid #475569',
+              padding: '5px 8px',
+              borderRadius: '4px',
+              display: 'flex',
+              alignItems: 'center',
+              cursor: 'pointer',
+            }}
+          >
+            <Keyboard size={14} />
+          </button>
         )}
 
         {/* Lab / Tests Toggle */}

@@ -20,14 +20,22 @@ export function useRunner(project: Project, activeFile: ProjectFile) {
   const lastOutputLengthRef = useRef<number>(0);
   const compiledWasmRef = useRef<Uint8Array | null>(null);
   const activeRunIdRef = useRef<number>(0);
+  const runStartTimeRef = useRef<number>(0);
   const pythonRunHandleRef = useRef<PythonWorkerRunHandle | null>(null);
 
   const appendLog = (entry: LogEntry) => {
     setLogs((prev) => [...prev, entry]);
   };
 
+  const formatDuration = (ms: number): string => {
+    if (ms < 1000) return `${ms}ms`;
+    return `${(ms / 1000).toFixed(2)}s`;
+  };
+
   const finishRun = (exitCode: number) => {
-    appendLog({ type: 'info', text: `[Browser IDE] Program completed with exit code ${exitCode}.\n` });
+    const elapsed = runStartTimeRef.current > 0 ? Date.now() - runStartTimeRef.current : 0;
+    const timingSuffix = elapsed > 0 ? ` in ${formatDuration(elapsed)}` : '';
+    appendLog({ type: 'info', text: `[Browser IDE] Program completed with exit code ${exitCode}${timingSuffix}.\n` });
     setPendingStdin(null);
     setExecutionPhase('idle');
     setIsRunning(false);
@@ -67,6 +75,7 @@ export function useRunner(project: Project, activeFile: ProjectFile) {
   const handleRun = async () => {
     if (isRunning) return;
     const runId = ++activeRunIdRef.current;
+    runStartTimeRef.current = Date.now();
     const entryFile = project.files.find((f) => f.path === project.entrypoint) || activeFile;
 
     setIsRunning(true);
